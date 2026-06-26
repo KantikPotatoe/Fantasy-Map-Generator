@@ -191,12 +191,14 @@ let rafId = null;
 let pendingScaleChange = false;
 let pendingPositionChange = false;
 let interacting = false; // true during an active pan/zoom gesture
+let gestureMoved = false; // true once a gesture actually changed the transform
 function zoomRaf() {
   const { k, x, y } = d3.event.transform;
 
   const isScaleChanged = Boolean(scale - k);
   const isPositionChanged = Boolean(viewX - x || viewY - y);
   if (!isScaleChanged && !isPositionChanged) return;
+  gestureMoved = true;
 
   scale = k;
   viewX = x;
@@ -260,6 +262,7 @@ function zoomRaf() {
 function zoomStart() {
   if (!window.SMOOTH_PAN) return;
   interacting = true;
+  gestureMoved = false;
   if (window.SMOOTH_PAN_GPU) {
     const node = viewbox.node();
     node.style.transformBox = "view-box";
@@ -270,11 +273,17 @@ function zoomStart() {
 
 function zoomEnd() {
   if (!interacting) return;
+  if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
   interacting = false;
 
   const node = viewbox.node();
   node.style.transform = "";
   node.style.willChange = "";
+  node.style.transformBox = "";
+  node.style.transformOrigin = "";
+
+  if (!gestureMoved) return; // no-op click: nothing to bake or refresh
+
   viewbox.attr("transform", `translate(${viewX} ${viewY}) scale(${scale})`);
 
   // run the deferred cosmetic work once, at the final transform

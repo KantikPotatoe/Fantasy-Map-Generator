@@ -9,6 +9,10 @@ const INFO = true;
 const TIME = true;
 const WARN = true;
 const ERROR = true;
+// Phase 1 perf: smooth pan/zoom. Override via localStorage, e.g.
+// localStorage.setItem("smoothPan", "false"); then reload.
+window.SMOOTH_PAN = JSON.safeParse(localStorage.getItem("smoothPan")) ?? true;
+window.SMOOTH_PAN_GPU = JSON.safeParse(localStorage.getItem("smoothPanGpu")) ?? true;
 
 // detect device
 const MOBILE = window.innerWidth < 600 || navigator.userAgentData?.mobile;
@@ -186,12 +190,15 @@ let viewY = 0;
 let rafId = null;
 let pendingScaleChange = false;
 let pendingPositionChange = false;
+let interacting = false; // true during an active pan/zoom gesture
+let gestureMoved = false; // true once a gesture actually changed the transform
 function zoomRaf() {
   const { k, x, y } = d3.event.transform;
 
   const isScaleChanged = Boolean(scale - k);
   const isPositionChanged = Boolean(viewX - x || viewY - y);
   if (!isScaleChanged && !isPositionChanged) return;
+  gestureMoved = true;
 
   scale = k;
   viewX = x;
@@ -207,19 +214,18 @@ function zoomRaf() {
   rafId = requestAnimationFrame(() => {
     rafId = null;
 
-    // Safely clears these flags for future renders
     const didScaleChange = pendingScaleChange;
     const didPositionChange = pendingPositionChange;
     pendingScaleChange = false;
     pendingPositionChange = false;
 
-    // Uses global values, so each frame always draws using the latest positioning values
-    viewbox.attr("transform", `translate(${viewX} ${viewY}) scale(${scale})`);
-
-    if (didPositionChange) {
-      if (layerIsOn("toggleCoordinates")) drawCoordinates();
+    if (window.SMOOTH_PAN && window.SMOOTH_PAN_GPU && interacting) {
+      viewbox.node().style.transform = `translate(${viewX}px, ${viewY}px) scale(${scale})`;
+    } else {
+      viewbox.attr("transform", `translate(${viewX} ${viewY}) scale(${scale})`);
     }
 
+    // keep the live heightmap-editor canvas preview updating every frame
     if (customization === 1) {
       const canvas = ensureEl("canvas");
       if (canvas && canvas.style.opacity !== "0") {
@@ -231,6 +237,14 @@ function zoomRaf() {
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         }
       }
+    }
+
+    // during a smooth-pan gesture defer all cosmetic work to zoomEnd
+    if (window.SMOOTH_PAN && interacting) return;
+
+    // legacy per-frame path (flag off, or a transform not driven by a gesture)
+    if (didPositionChange) {
+      if (layerIsOn("toggleCoordinates")) drawCoordinates();
     }
 
     if (didScaleChange) {
@@ -245,7 +259,42 @@ function zoomRaf() {
   });
 }
 
-const zoom = d3.zoom().scaleExtent([1, 20]).on("zoom", zoomRaf);
+function zoomStart() {
+  if (!window.SMOOTH_PAN) return;
+  interacting = true;
+  gestureMoved = false;
+  if (window.SMOOTH_PAN_GPU) {
+    const node = viewbox.node();
+    node.style.transformBox = "view-box";
+    node.style.transformOrigin = "0 0";
+    node.style.willChange = "transform";
+  }
+}
+
+function zoomEnd() {
+  if (!interacting) return;
+  if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+  interacting = false;
+
+  const node = viewbox.node();
+  node.style.transform = "";
+  node.style.willChange = "";
+  node.style.transformBox = "";
+  node.style.transformOrigin = "";
+
+  if (!gestureMoved) return; // no-op click: nothing to bake or refresh
+
+  viewbox.attr("transform", `translate(${viewX} ${viewY}) scale(${scale})`);
+
+  // run the deferred cosmetic work once, at the final transform
+  invokeActiveZooming();
+  drawScaleBar(scaleBar, scale);
+  fitScaleBar(scaleBar, svgWidth, svgHeight);
+  if (layerIsOn("toggleCoordinates")) drawCoordinates();
+  window.updateMinimap && updateMinimap();
+}
+
+const zoom = d3.zoom().scaleExtent([1, 20]).on("start", zoomStart).on("zoom", zoomRaf).on("end", zoomEnd);
 
 var mapCoordinates = {}; // map coordinates on globe
 let populationRate = +ensureEl("populationRateInput").value;

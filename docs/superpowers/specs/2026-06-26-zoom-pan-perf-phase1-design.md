@@ -145,6 +145,38 @@ correctness checks.
 | Fly-to (zoom to burg) + reset zoom | end correctly; no stuck `will-change` |
 | `SMOOTH_PAN=false` | identical to today's behavior |
 
+## Phase 1 results (2026-06-26)
+
+Measured on the production build, seeded maps, 8s zoom+pan with the console frame meter,
+`SMOOTH_PAN` on (default).
+
+| Size | Before | After | Notes |
+| ---- | ------ | ----- | ----- |
+| 10K  | avg 16.9ms / worst 225ms / janky 18% / 59fps | avg 12.1ms / worst 117ms / janky 11% / **83fps** | avg +40%, worst-frame halved |
+| 30K  | avg 28.4ms / ~35fps | avg 21.5ms / janky 22% / **47fps** | target met |
+| 100K | avg 24.3ms / janky 50% / 41fps | avg 24.2ms / janky 24% / 41fps | same avg, **jank halved** |
+
+**GPU lever (1b):** at 100K, GPU off = 9fps (avg 111ms) vs GPU on = 41fps — a ~4.5×
+difference. Decision: **keep `SMOOTH_PAN_GPU` default on.** No backoff.
+
+**Correctness:** passed — no jump at press/release; text briefly soft while actively
+zooming, crisp on release; labels/scalebar/minimap correct after release.
+
+**Criteria check:**
+- 10K hitches: partial — worst 117ms / janky 11% (improved ~2× from 225ms / 18%, but
+  short of the aggressive <50ms / <5% goal). The residual worst-frame is the
+  once-per-gesture "snap to crisp" re-rasterization plus the deferred cosmetic pass.
+- 30K average: **met** (~47fps).
+- 100K usable: **met** (41fps, jank halved).
+- Heightmap brush / fly-to / reset / `SMOOTH_PAN=false`: per design, verified by review +
+  correctness checks.
+
+**Phase 2 (canvas) decision: DEFER.** Typical maps (10K–30K) are now smooth/acceptable and
+100K is usable — the target is substantially met. Revisit canvas only if users need 30K
+perfectly buttery or 100K smooth. Candidate cheap follow-up for the 10K worst-frame spike:
+cancel the pending RAF in `zoomEnd` to remove the one redundant post-gesture cosmetic pass
+(reviewer Minor T2-M1).
+
 ## Risks
 
 - **1b text softness**: a composited layer rasterizes then scales, so text can look soft

@@ -9,6 +9,10 @@ const INFO = true;
 const TIME = true;
 const WARN = true;
 const ERROR = true;
+// Phase 1 perf: smooth pan/zoom. Override via localStorage, e.g.
+// localStorage.setItem("smoothPan", "false"); then reload.
+window.SMOOTH_PAN = JSON.safeParse(localStorage.getItem("smoothPan")) ?? true;
+window.SMOOTH_PAN_GPU = JSON.safeParse(localStorage.getItem("smoothPanGpu")) ?? true;
 
 // detect device
 const MOBILE = window.innerWidth < 600 || navigator.userAgentData?.mobile;

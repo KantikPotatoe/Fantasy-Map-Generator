@@ -1,13 +1,31 @@
-import { color, drag, interpolateString, max, pack as packLayout, pointer, select, stratify } from "d3";
+import { drag, interpolateString, max, pack as packLayout, select, stratify } from "d3";
+import { closeDialogs, confirmationDialog } from "@/components/dialog/dialog-helpers";
+import { applyLineHighlighting } from "@/components/dialog/highlighting";
+import { applySorting, applySortingByHeader } from "@/components/dialog/sorting";
+import type { FillBoxElement } from "@/components/fill-box";
+import { clearMainTip, showMainTip, tip } from "@/components/tooltips";
+import { applyDefaultViewboxEvents } from "@/components/viewbox-events";
+import { Controllers } from "@/controllers";
 import type { Province } from "@/generators/provinces-generator";
 import type { State } from "@/generators/states-generator";
+import { drawBorders } from "@/renderers/draw-borders";
+import { clearEmblems, drawEmblems } from "@/renderers/draw-emblems";
+import { drawGoods } from "@/renderers/draw-goods";
+import { clearLegend, drawLegend } from "@/renderers/draw-legend";
+import { drawStateLabels, redrawStateLabels } from "@/renderers/draw-state-labels";
+import { moveCircle, removeCircle } from "@/renderers/overlays/brush-circle";
+import { fog, unfog } from "@/renderers/overlays/fogging";
+import { highlightElement } from "@/renderers/overlays/highlight";
+import { applyOption, downloadFile, getArea, getAreaUnit, getFileName, speak } from "@/utils";
 import {
+  destroyDialogIfExists,
   ensureEl,
   findAllCellsInRadius,
   formatPrice,
   getAdjective,
   getMixedColor,
   getPackPolygon,
+  getPointer,
   getRandomColor,
   isLand,
   P,
@@ -17,11 +35,11 @@ import {
   si
 } from "../utils";
 
-const $body = insertEditorHtml();
-addListeners();
 let statesManualHistory: string[] = [];
 
-export function open(): void {
+function open(): void {
+  if (customization) return;
+
   closeDialogs("#statesEditor, .stable");
   if (!layerIsOn("toggleStates")) toggleStates();
   if (!layerIsOn("toggleBorders")) toggleBorders();
@@ -29,6 +47,7 @@ export function open(): void {
   if (layerIsOn("toggleBiomes")) toggleBiomes();
   if (layerIsOn("toggleReligions")) toggleReligions();
 
+  renderDialog();
   refreshStatesEditor();
 
   $("#statesEditor").dialog({
@@ -39,7 +58,8 @@ export function open(): void {
   });
 }
 
-function insertEditorHtml(): HTMLElement {
+function renderDialog(): void {
+  destroyDialogIfExists("statesEditor");
   const editorHtml = /* html */ `<div id="statesEditor" class="dialog stable">
     <div id="statesHeader" class="header" style="grid-template-columns: 11em 8em 7em 7em 5em 6em 6em 7em 7em 6em 7em">
       <div data-tip="Click to sort by state name" class="sortable alphabetically" data-sortby="name">State&nbsp;</div>
@@ -108,13 +128,11 @@ function insertEditorHtml(): HTMLElement {
       <button id="statesExport" data-tip="Save state-related data as a text file (.csv)" class="icon-download"></button>
     </div>
   </div>`;
-
   ensureEl("dialogs").insertAdjacentHTML("beforeend", editorHtml);
-  return ensureEl("statesBodySection");
-}
-
-function addListeners(): void {
   applySortingByHeader("statesHeader");
+  applyLineHighlighting("statesEditor", ({ cellId }) =>
+    pack.cells.h[cellId] < 20 ? undefined : pack.cells.state[cellId]
+  );
 
   ensureEl("statesEditorRefresh").on("click", refreshStatesEditor);
   ensureEl("statesEditStyle").on("click", () => editStyle("regions"));
@@ -134,26 +152,27 @@ function addListeners(): void {
   ensureEl("statesMerge").on("click", openStateMergeDialog);
   ensureEl("statesExport").on("click", downloadStatesCsv);
 
-  $body.on("click", event => {
+  ensureEl("statesBodySection").on("click", event => {
     const $element = (event as MouseEvent).target as HTMLElement;
     const classList = $element.classList;
     const stateId = Number(($element.parentNode as HTMLElement)?.dataset?.id);
-    if ($element.tagName === "FILL-BOX") stateChangeFill($element);
+    if ($element.tagName === "FILL-BOX") stateChangeFill($element as FillBoxElement);
     else if (classList.contains("name")) editStateName(stateId);
-    else if (classList.contains("coaIcon")) editEmblem("state", `stateCOA${stateId}`, pack.states[stateId]);
+    else if (classList.contains("coaIcon"))
+      void Controllers.EmblemsEditor.open("state", `stateCOA${stateId}`, pack.states[stateId]);
     else if (classList.contains("icon-star-empty")) stateCapitalZoomIn(stateId);
-    else if (classList.contains("icon-dot-circled")) overviewBurgs({ stateId });
+    else if (classList.contains("icon-dot-circled")) Controllers.BurgsOverview.open({ stateId });
     else if (classList.contains("statePopulation")) changePopulation(stateId);
     else if (classList.contains("stateTreasury")) openTreasuryDialog(stateId);
     else if (classList.contains("icon-pin")) toggleFog(stateId, classList);
     else if (classList.contains("icon-target"))
-      highlightElement(regions.select(`#state${stateId}`).node() as Element, 4);
+      highlightElement(select("#regions").select(`#state${stateId}`).node() as Element, 4);
     else if (classList.contains("icon-trash-empty")) stateRemovePrompt(stateId);
     else if (classList.contains("icon-lock") || classList.contains("icon-lock-open"))
       updateLockStatus(stateId, classList);
   });
 
-  $body.on("input", ev => {
+  ensureEl("statesBodySection").on("input", ev => {
     const $element = (ev as Event).target as HTMLInputElement;
     const classList = $element.classList;
     const line = $element.parentNode as HTMLElement;
@@ -161,7 +180,7 @@ function addListeners(): void {
     if (classList.contains("stateCapital")) stateChangeCapitalName(state, line, $element.value);
   });
 
-  $body.on("change", ev => {
+  ensureEl("statesBodySection").on("change", ev => {
     const $element = (ev as Event).target as HTMLInputElement;
     const classList = $element.classList;
     const line = $element.parentNode as HTMLElement;
@@ -170,6 +189,14 @@ function addListeners(): void {
     else if (classList.contains("cultureType")) stateChangeType(state, line, $element.value);
     else if (classList.contains("statePower")) stateChangeExpansionism(state, line, $element.value);
   });
+}
+
+function closeStatesEditor(): void {
+  if (customization === 2) exitStatesManualAssignment(true);
+  if (customization === 3) exitAddStateMode();
+  select("#debug").selectAll(".highlight").remove();
+  $("#statesEditor").dialog("destroy");
+  ensureEl("statesEditor").remove();
 }
 
 function refreshStatesEditor(): void {
@@ -198,7 +225,7 @@ function statesEditorAddLines(): void {
     totalArea += area;
     totalPopulation += population;
     totalBurgs += s.burgs || 0;
-    const focused = defs.select(`#fog #focusState${s.i}`).size();
+    const focused = select("#deftemp").select(`#fog #focusState${s.i}`).size();
     const treasuryTip = `Current treasury: 🟡 ${si(s.treasury)}. Sales Tax: ${rn((s.salesTax || 0) * 100, 1)}%. Poll Tax: ${rn((s.pollTax || 0) * 100, 1)}%. Click to view and edit taxes`;
 
     if (!s.i) {
@@ -298,7 +325,7 @@ function statesEditorAddLines(): void {
       <span data-tip="Remove the state" class="icon-trash-empty hide"></span>
     </div>`;
   }
-  $body.innerHTML = lines;
+  ensureEl("statesBodySection").innerHTML = lines;
 
   // update footer
   ensureEl("statesFooterStates").innerHTML = String(pack.states.filter(s => s.i && !s.removed).length);
@@ -309,18 +336,20 @@ function statesEditorAddLines(): void {
   ensureEl("statesFooterPopulation").dataset.population = String(totalPopulation);
 
   // add listeners
-  $body.querySelectorAll(":scope > div").forEach($line => {
-    $line.on("mouseenter", stateHighlightOn);
-    $line.on("mouseleave", stateHighlightOff);
-    $line.on("click", selectStateOnLineClick);
-  });
+  ensureEl("statesBodySection")
+    .querySelectorAll(":scope > div")
+    .forEach($line => {
+      $line.on("mouseenter", stateHighlightOn);
+      $line.on("mouseleave", stateHighlightOff);
+      $line.on("click", selectStateOnLineClick);
+    });
 
-  if ($body.dataset.type === "percentage") {
-    $body.dataset.type = "absolute";
+  if (ensureEl("statesBodySection").dataset.type === "percentage") {
+    ensureEl("statesBodySection").dataset.type = "absolute";
     togglePercentageMode();
   }
   applySorting(ensureEl("statesHeader"));
-  $("#statesEditor").dialog({ width: fitContent() });
+  $("#statesEditor").dialog({ width: "fit-content" });
 }
 
 function getCultureOptions(culture: number): string {
@@ -344,13 +373,13 @@ function getTypeOptions(type: string | number): string {
 
 function stateHighlightOn(event: any): void {
   if (!layerIsOn("toggleStates")) return;
-  if (defs.select("#fog path").size()) return;
+  if (select("#deftemp").select("#fog path").size()) return;
 
   const state = +event.target.dataset.id;
   if (customization || !state) return;
-  const d = regions.select(`#state${state}`).attr("d");
+  const d = select("#regions").select(`#state${state}`).attr("d");
 
-  const path = debug
+  const path = select("#debug")
     .append("path")
     .attr("class", "highlight")
     .attr("d", d)
@@ -370,34 +399,29 @@ function stateHighlightOn(event: any): void {
 }
 
 function stateHighlightOff(): void {
-  debug.selectAll(".highlight").each(function (this: any) {
-    select(this).transition().duration(1000).attr("opacity", 0).remove();
-  });
+  select("#debug")
+    .selectAll(".highlight")
+    .each(function (this: any) {
+      select(this).transition().duration(1000).attr("opacity", 0).remove();
+    });
 }
 
-function stateChangeFill(el: HTMLElement): void {
-  const currentFill = el.getAttribute("fill") || "#ffffff";
-  const state = +(el.parentNode as HTMLElement).dataset.id!;
+function stateChangeFill(fillBox: FillBoxElement): void {
+  const currentFill = fillBox.getAttribute("fill") || "#ffffff";
+  const state = +(fillBox.parentNode as HTMLElement).dataset.id!;
 
   const callback = (newFill: string) => {
-    (el as any).fill = newFill;
+    fillBox.fill = newFill;
     pack.states[state].color = newFill;
-    statesBody.select(`#state${state}`).attr("fill", newFill);
-    statesBody.select(`#state-gap${state}`).attr("stroke", newFill);
-    const halo = color(newFill)?.darker().hex() ?? "#666666";
-    statesHalo.select(`#state-border${state}`).attr("stroke", halo);
-
-    // recolor regiments
-    const solidColor = newFill[0] === "#" ? newFill : "#999";
-    const darkerColor = color(solidColor)?.darker().hex() ?? "#666666";
-    armies.select(`#army${state}`).attr("fill", solidColor);
-    armies.select(`#army${state}`).selectAll("g > rect:nth-of-type(2)").attr("fill", darkerColor);
+    drawStates();
+    if (layerIsOn("toggleMilitary")) drawMilitary();
   };
 
-  openPicker(currentFill, callback);
+  void Controllers.ColorPicker.open(currentFill, callback);
 }
 
 function editStateName(state: number): void {
+  renderNameEditor();
   const stateNameEditorCustomForm = ensureEl<HTMLInputElement>("stateNameEditorCustomForm");
   const stateNameEditorSelectForm = ensureEl<HTMLSelectElement>("stateNameEditorSelectForm");
 
@@ -427,18 +451,21 @@ function editStateName(state: number): void {
         $(this).dialog("close");
       }
     },
-    position: { my: "center", at: "center", of: "svg" }
+    position: { my: "center", at: "center", of: "svg" },
+    close: closeStateNameEditor
   });
 
-  if (modules.editStateName) return;
-  modules.editStateName = true;
-
-  // add listeners
   ensureEl("stateNameEditorShortCulture").on("click", regenerateShortNameCulture);
   ensureEl("stateNameEditorShortRandom").on("click", regenerateShortNameRandom);
+  ensureEl("stateNameEditorShortSpeak").on("click", () =>
+    speak(ensureEl<HTMLInputElement>("stateNameEditorShort").value)
+  );
   ensureEl("stateNameEditorAddForm").on("click", addCustomForm);
   ensureEl("stateNameEditorCustomForm").on("change", addCustomForm);
   ensureEl("stateNameEditorFullRegenerate").on("click", regenerateFullName);
+  ensureEl("stateNameEditorFullSpeak").on("click", () =>
+    speak(ensureEl<HTMLInputElement>("stateNameEditorFull").value)
+  );
 
   function regenerateShortNameCulture() {
     const state = +ensureEl("stateNameEditor").dataset.state!;
@@ -448,7 +475,7 @@ function editStateName(state: number): void {
   }
 
   function regenerateShortNameRandom() {
-    const base = rand(nameBases.length - 1);
+    const base = rand(Names.nameBases.length - 1);
     const name = Names.getState(Names.getBase(base), undefined as unknown as number, base);
     ensureEl<HTMLInputElement>("stateNameEditorShort").value = name;
   }
@@ -496,9 +523,152 @@ function editStateName(state: number): void {
     s.name = nameInput.value;
     s.formName = formSelect.value;
     s.fullName = fullNameInput.value;
-    if (changed && ensureEl<HTMLInputElement>("stateNameEditorUpdateLabel").checked) drawStateLabels([s.i]);
+    if (changed && ensureEl<HTMLInputElement>("stateNameEditorUpdateLabel").checked && layerIsOn("toggleLabels")) {
+      drawStateLabels([s.i]);
+    }
     refreshStatesEditor();
   }
+}
+
+function renderNameEditor(): void {
+  destroyDialogIfExists("stateNameEditor");
+  const nameEditorHtml = /* html */ `    <div id="stateNameEditor" class="dialog" data-state="0">
+      <div>
+        <div data-tip="State short name" class="label">Short name:</div>
+        <input
+          id="stateNameEditorShort"
+          data-tip="Type to change the short name"
+          autocorrect="off"
+          spellcheck="false"
+          style="width: 11em"
+        />
+        <span id="stateNameEditorShortSpeak" data-tip="Speak the name. You can change voice and language in options" class="speaker">🔊</span>
+        <span
+          id="stateNameEditorShortCulture"
+          data-tip="Generate culture-specific name"
+          class="icon-book pointer"
+        ></span>
+        <span id="stateNameEditorShortRandom" data-tip="Generate random name" class="icon-globe pointer"></span>
+      </div>
+      <div data-tip="Select form name">
+        <div data-tip="State form name" class="label">Form name:</div>
+        <select id="stateNameEditorSelectForm" style="width: 11em">
+          <option value="">blank</option>
+          <optgroup label="Monarchy">
+            <option value="Beylik">Beylik</option>
+            <option value="Despotate">Despotate</option>
+            <option value="Dominion">Dominion</option>
+            <option value="Duchy">Duchy</option>
+            <option value="Emirate">Emirate</option>
+            <option value="Empire">Empire</option>
+            <option value="Horde">Horde</option>
+            <option value="Grand Duchy">Grand Duchy</option>
+            <option value="Heptarchy">Heptarchy</option>
+            <option value="Khaganate">Khaganate</option>
+            <option value="Khanate">Khanate</option>
+            <option value="Kingdom">Kingdom</option>
+            <option value="Marches">Marches</option>
+            <option value="Principality">Principality</option>
+            <option value="Satrapy">Satrapy</option>
+            <option value="Shogunate">Shogunate</option>
+            <option value="Sultanate">Sultanate</option>
+            <option value="Tsardom">Tsardom</option>
+            <option value="Ulus">Ulus</option>
+            <option value="Viceroyalty">Viceroyalty</option>
+          </optgroup>
+          <optgroup label="Republic">
+            <option value="Chancellery">Chancellery</option>
+            <option value="City-state">City-state</option>
+            <option value="Diarchy">Diarchy</option>
+            <option value="Federation">Federation</option>
+            <option value="Free City">Free City</option>
+            <option value="Most Serene Republic">Most Serene Republic</option>
+            <option value="Oligarchy">Oligarchy</option>
+            <option value="Protectorate">Protectorate</option>
+            <option value="Republic">Republic</option>
+            <option value="Tetrarchy">Tetrarchy</option>
+            <option value="Trade Company">Trade Company</option>
+            <option value="Triumvirate">Triumvirate</option>
+          </optgroup>
+          <optgroup label="Union">
+            <option value="Confederacy">Confederacy</option>
+            <option value="Confederation">Confederation</option>
+            <option value="Conglomerate">Conglomerate</option>
+            <option value="Commonwealth">Commonwealth</option>
+            <option value="League">League</option>
+            <option value="Union">Union</option>
+            <option value="United Hordes">United Hordes</option>
+            <option value="United Kingdom">United Kingdom</option>
+            <option value="United Provinces">United Provinces</option>
+            <option value="United Republic">United Republic</option>
+            <option value="United States">United States</option>
+            <option value="United Tribes">United Tribes</option>
+          </optgroup>
+          <optgroup label="Theocracy">
+            <option value="Bishopric">Bishopric</option>
+            <option value="Brotherhood">Brotherhood</option>
+            <option value="Caliphate">Caliphate</option>
+            <option value="Diocese">Diocese</option>
+            <option value="Divine Duchy">Divine Duchy</option>
+            <option value="Divine Grand Duchy">Divine Grand Duchy</option>
+            <option value="Divine Principality">Divine Principality</option>
+            <option value="Divine Kingdom">Divine Kingdom</option>
+            <option value="Divine Empire">Divine Empire</option>
+            <option value="Eparchy">Eparchy</option>
+            <option value="Exarchate">Exarchate</option>
+            <option value="Holy State">Holy State</option>
+            <option value="Imamah">Imamah</option>
+            <option value="Patriarchate">Patriarchate</option>
+            <option value="Theocracy">Theocracy</option>
+          </optgroup>
+          <optgroup label="Anarchy">
+            <option value="Commune">Commune</option>
+            <option value="Community">Community</option>
+            <option value="Council">Council</option>
+            <option value="Free Territory">Free Territory</option>
+            <option value="Tribes">Tribes</option>
+          </optgroup>
+        </select>
+        <input
+          id="stateNameEditorCustomForm"
+          placeholder="type form name"
+          data-tip="Enter custom form name"
+          style="display: none; width: 11em"
+        />
+        <span
+          id="stateNameEditorAddForm"
+          data-tip="Click to add custom state form name to the list"
+          class="icon-plus pointer"
+        ></span>
+      </div>
+      <div>
+        <div data-tip="State full name" class="label">Full name:</div>
+        <input
+          id="stateNameEditorFull"
+          data-tip="Type to change the full name"
+          autocorrect="off"
+          spellcheck="false"
+          style="width: 11em"
+        />
+        <span id="stateNameEditorFullSpeak" data-tip="Speak the name. You can change voice and language in options" class="speaker">🔊</span>
+        <span
+          id="stateNameEditorFullRegenerate"
+          data-tip="Click to re-generate full name"
+          data-tick="0"
+          class="icon-arrows-cw pointer"
+        ></span>
+      </div>
+      <div data-tip="Uncheck to not update state label on name change" style="padding-block: 0.2em">
+        <input id="stateNameEditorUpdateLabel" class="checkbox" type="checkbox" checked />
+        <label for="stateNameEditorUpdateLabel" class="checkbox-label"><i>Update label on Apply</i></label>
+      </div>
+    </div>`;
+  ensureEl("dialogs").insertAdjacentHTML("beforeend", nameEditorHtml);
+}
+
+function closeStateNameEditor(): void {
+  $("#stateNameEditor").dialog("destroy");
+  ensureEl("stateNameEditor").remove();
 }
 
 function stateChangeCapitalName(state: number, line: HTMLElement, value: string): void {
@@ -656,7 +826,7 @@ function openTreasuryDialog(stateId: number): void {
 
 function stateCapitalZoomIn(state: number): void {
   const capital = pack.states[state].capital;
-  const label = burgLabels.select(`[data-id='${capital}']`);
+  const label = select("#burgLabels").select(`[data-id='${capital}']`);
   const x = +label.attr("x");
   const y = +label.attr("y");
   zoomTo(x, y, 8, 2000);
@@ -681,7 +851,7 @@ function stateChangeExpansionism(state: number, line: HTMLElement, value: string
 
 function toggleFog(state: number, cl: DOMTokenList): void {
   if (customization) return;
-  const path = statesBody.select(`#state${state}`).attr("d");
+  const path = select("#statesBody").select(`#state${state}`).attr("d");
   const id = `focusState${state}`;
   cl.contains("inactive") ? fog(id, path) : unfog(id);
   cl.toggle("inactive");
@@ -699,11 +869,11 @@ function stateRemovePrompt(state: number): void {
 }
 
 function stateRemove(stateId: number): void {
-  statesBody.select(`#state${stateId}`).remove();
-  statesBody.select(`#state-gap${stateId}`).remove();
-  statesHalo.select(`#state-border${stateId}`).remove();
-  labels.select(`#stateLabel${stateId}`).remove();
-  defs.select(`#textPath_stateLabel${stateId}`).remove();
+  select("#statesBody").select(`#state${stateId}`).remove();
+  select("#statesBody").select(`#state-gap${stateId}`).remove();
+  select("#statesHalo").select(`#state-border${stateId}`).remove();
+  select("#labels").select(`#stateLabel${stateId}`).remove();
+  select("#deftemp").select(`#textPath_stateLabel${stateId}`).remove();
 
   unfog(`focusState${stateId}`);
 
@@ -724,7 +894,7 @@ function stateRemove(stateId: number): void {
   // remove emblem
   const coaId = `stateCOA${stateId}`;
   ensureEl(coaId).remove();
-  emblems.select(`#stateEmblems > use[data-i='${stateId}']`).remove();
+  select("#emblems").select(`#stateEmblems > use[data-i='${stateId}']`).remove();
 
   // remove provinces
   (pack.states[stateId].provinces || []).forEach((p: number) => {
@@ -735,8 +905,8 @@ function stateRemove(stateId: number): void {
 
     const coaId = `provinceCOA${p}`;
     if (document.getElementById(coaId)) ensureEl(coaId).remove();
-    emblems.select(`#provinceEmblems > use[data-i='${p}']`).remove();
-    const g = provs.select("#provincesBody");
+    select("#emblems").select(`#provinceEmblems > use[data-i='${p}']`).remove();
+    const g = select("#provs").select("#provincesBody");
     g.select(`#province${p}`).remove();
     g.select(`#province-gap${p}`).remove();
   });
@@ -757,7 +927,7 @@ function stateRemove(stateId: number): void {
 
   pack.states[stateId] = { i: stateId, removed: true } as State;
 
-  debug.selectAll(".highlight").remove();
+  select("#debug").selectAll(".highlight").remove();
 
   if (layerIsOn("toggleStates")) drawStates();
   if (layerIsOn("toggleBorders")) drawBorders();
@@ -767,7 +937,7 @@ function stateRemove(stateId: number): void {
 }
 
 function toggleLegend(): void {
-  if (legend.selectAll("*").size()) {
+  if (select("#legend").selectAll("*").size()) {
     clearLegend(); // hide legend
     return;
   }
@@ -780,24 +950,26 @@ function toggleLegend(): void {
 }
 
 function togglePercentageMode(): void {
-  if ($body.dataset.type === "absolute") {
-    $body.dataset.type = "percentage";
+  if (ensureEl("statesBodySection").dataset.type === "absolute") {
+    ensureEl("statesBodySection").dataset.type = "percentage";
     const totalBurgs = +ensureEl("statesFooterBurgs").innerText;
     const totalArea = +ensureEl("statesFooterArea").dataset.area!;
     const totalPopulation = +ensureEl("statesFooterPopulation").dataset.population!;
     const totalTreasury = pack.states.reduce((sum, s) => sum + (s.treasury || 0), 0);
     const totalCells = pack.states.reduce((sum, s) => sum + (s.i && !s.removed ? s.cells || 0 : 0), 0);
 
-    $body.querySelectorAll<HTMLElement>(":scope > div").forEach(el => {
-      const { burgs, area, population, treasury, cells } = el.dataset;
-      el.querySelector<HTMLElement>(".stateBurgs")!.innerText = `${rn((+burgs! / totalBurgs) * 100)}%`;
-      el.querySelector<HTMLElement>(".stateCells")!.innerText = `${rn((+cells! / totalCells) * 100)}%`;
-      el.querySelector<HTMLElement>(".stateArea")!.innerText = `${rn((+area! / totalArea) * 100)}%`;
-      el.querySelector<HTMLElement>(".statePopulation")!.innerText = `${rn((+population! / totalPopulation) * 100)}%`;
-      el.querySelector<HTMLElement>(".stateTreasury")!.innerText = `${rn((+treasury! / totalTreasury) * 100, 2)}%`;
-    });
+    ensureEl("statesBodySection")
+      .querySelectorAll<HTMLElement>(":scope > div")
+      .forEach(el => {
+        const { burgs, area, population, treasury, cells } = el.dataset;
+        el.querySelector<HTMLElement>(".stateBurgs")!.innerText = `${rn((+burgs! / totalBurgs) * 100)}%`;
+        el.querySelector<HTMLElement>(".stateCells")!.innerText = `${rn((+cells! / totalCells) * 100)}%`;
+        el.querySelector<HTMLElement>(".stateArea")!.innerText = `${rn((+area! / totalArea) * 100)}%`;
+        el.querySelector<HTMLElement>(".statePopulation")!.innerText = `${rn((+population! / totalPopulation) * 100)}%`;
+        el.querySelector<HTMLElement>(".stateTreasury")!.innerText = `${rn((+treasury! / totalTreasury) * 100, 2)}%`;
+      });
   } else {
-    $body.dataset.type = "absolute";
+    ensureEl("statesBodySection").dataset.type = "absolute";
     statesEditorAddLines();
   }
 }
@@ -937,7 +1109,7 @@ function showStatesChart(): void {
 
   $("#alert").dialog({
     title: "States bubble chart",
-    width: fitContent(),
+    width: "fit-content",
     position: { my: "left bottom", at: "left+10 bottom-10", of: "svg" },
     buttons: {},
     close: () => {
@@ -973,7 +1145,12 @@ function recalculateStates(must?: boolean): void {
   if (layerIsOn("toggleStates")) drawStates();
   if (layerIsOn("toggleBorders")) drawBorders();
   if (layerIsOn("toggleProvinces")) drawProvinces();
-  if (ensureEl<HTMLInputElement>("adjustLabels").checked) drawStateLabels();
+  if (ensureEl<HTMLInputElement>("adjustLabels").checked && layerIsOn("toggleLabels")) redrawStateLabels();
+  if (layerIsOn("toggleGoods")) drawGoods();
+  if (layerIsOn("toggleEmblems")) {
+    clearEmblems(["state", "province"]);
+    drawEmblems();
+  }
 
   refreshStatesEditor();
 }
@@ -983,8 +1160,9 @@ function randomizeStatesExpansion(): void {
     if (!s.i || s.removed) return;
     const expansionism = rn(Math.random() * 4 + 1, 1);
     s.expansionism = expansionism;
-    ($body.querySelector(`div.states[data-id='${s.i}'] > input.statePower`) as HTMLInputElement).value =
-      String(expansionism);
+    (
+      ensureEl("statesBodySection").querySelector(`div.states[data-id='${s.i}'] > input.statePower`) as HTMLInputElement
+    ).value = String(expansionism);
   });
   recalculateStates(true);
 }
@@ -1007,7 +1185,7 @@ function exitRegenerationMenu(): void {
 function enterStatesManualAssignent(): void {
   if (!layerIsOn("toggleStates")) toggleStates();
   customization = 2;
-  statesBody.append("g").attr("id", "temp");
+  select("#statesBody").append("g").attr("id", "temp");
   document.querySelectorAll<HTMLElement>("#statesBottom > button").forEach(el => {
     el.style.display = "none";
   });
@@ -1020,9 +1198,11 @@ function enterStatesManualAssignent(): void {
       el.classList.add("hidden");
     });
   ensureEl("statesFooter").style.display = "none";
-  $body.querySelectorAll<HTMLElement>("div > input, select, span, svg").forEach(e => {
-    e.style.pointerEvents = "none";
-  });
+  ensureEl("statesBodySection")
+    .querySelectorAll<HTMLElement>("div > input, select, span, svg")
+    .forEach(e => {
+      e.style.pointerEvents = "none";
+    });
   $("#statesEditor").dialog({ position: { my: "right top", at: "right-10 top+10", of: "svg", collision: "fit" } });
 
   tip("Click on state to select, drag the circle to change state", true);
@@ -1032,27 +1212,27 @@ function enterStatesManualAssignent(): void {
     .call(drag<SVGElement, unknown>().on("start", dragStateBrush))
     .on("touchmove mousemove", moveStateBrush);
 
-  $body.querySelector("div")?.classList.add("selected");
+  ensureEl("statesBodySection").querySelector("div")?.classList.add("selected");
   statesManualHistory = [];
 }
 
 function selectStateOnLineClick(this: HTMLElement): void {
   if (customization !== 2) return;
   if ((this.parentNode as HTMLElement).id !== "statesBodySection") return;
-  $body.querySelector("div.selected")?.classList.remove("selected");
+  ensureEl("statesBodySection").querySelector("div.selected")?.classList.remove("selected");
   this.classList.add("selected");
 }
 
 function selectStateOnMapClick(this: any, event: any): void {
-  const point = pointer(event, this);
+  const point = getPointer(event, this);
   const i = findCell(point[0], point[1]);
   if (pack.cells.h[i!] < 20) return;
 
-  const assigned = statesBody.select("#temp").select(`polygon[data-cell='${i}']`);
+  const assigned = select("#statesBody").select("#temp").select(`polygon[data-cell='${i}']`);
   const state = assigned.size() ? +assigned.attr("data-state") : pack.cells.state[i!];
 
-  $body.querySelector("div.selected")?.classList.remove("selected");
-  $body.querySelector(`div[data-id='${state}']`)?.classList.add("selected");
+  ensureEl("statesBodySection").querySelector("div.selected")?.classList.remove("selected");
+  ensureEl("statesBodySection").querySelector(`div[data-id='${state}']`)?.classList.add("selected");
 }
 
 function dragStateBrush(this: any, event: any): void {
@@ -1061,7 +1241,7 @@ function dragStateBrush(this: any, event: any): void {
 
   event.on("drag", (dragEvent: any) => {
     if (!dragEvent.dx && !dragEvent.dy) return;
-    const p = pointer(dragEvent, this);
+    const p = getPointer(dragEvent, this);
     moveCircle(p[0], p[1], r);
 
     const found = r > 5 ? findAllCellsInRadius(p[0], p[1], r, pack) : [findCell(p[0], p[1])];
@@ -1072,9 +1252,9 @@ function dragStateBrush(this: any, event: any): void {
 
 // change state within selection
 function changeStateForSelection(selection: number[]): void {
-  const temp = statesBody.select("#temp");
+  const temp = select("#statesBody").select("#temp");
 
-  const $selected = $body.querySelector<HTMLElement>("div.selected")!;
+  const $selected = ensureEl("statesBodySection").querySelector<HTMLElement>("div.selected")!;
   const stateNew = +$selected.dataset.id!;
   const color = pack.states[stateNew].color || "#ffffff";
   const preventOverwrite = (document.getElementById("statesManuallyProtect") as HTMLInputElement | null)?.checked;
@@ -1101,7 +1281,7 @@ function changeStateForSelection(selection: number[]): void {
 
 function moveStateBrush(this: any, event: any): void {
   showMainTip();
-  const point = pointer(event, this);
+  const point = getPointer(event, this);
   const radius = +ensureEl<HTMLInputElement>("statesBrush").value;
   moveCircle(point[0], point[1], radius);
 }
@@ -1111,7 +1291,7 @@ function applyStatesManualAssignent(): void {
   const affectedStates: number[] = [];
   const affectedProvinces: number[] = [];
 
-  statesBody
+  select("#statesBody")
     .select("#temp")
     .selectAll<SVGPolygonElement, unknown>("polygon")
     .each(function () {
@@ -1288,7 +1468,7 @@ function adjustProvinces(affectedProvinces: number[]): void {
 function exitStatesManualAssignment(close: boolean): void {
   customization = 0;
   statesManualHistory = [];
-  statesBody.select("#temp").remove();
+  select("#statesBody").select("#temp").remove();
   removeCircle();
   document.querySelectorAll<HTMLElement>("#statesBottom > button").forEach(el => {
     el.style.display = "inline-block";
@@ -1302,20 +1482,22 @@ function exitStatesManualAssignment(close: boolean): void {
       el.classList.remove("hidden");
     });
   ensureEl("statesFooter").style.display = "block";
-  $body.querySelectorAll<HTMLElement>("div > input, select, span, svg").forEach(e => {
-    e.style.pointerEvents = "all";
-  });
+  ensureEl("statesBodySection")
+    .querySelectorAll<HTMLElement>("div > input, select, span, svg")
+    .forEach(e => {
+      e.style.removeProperty("pointer-events");
+    });
   if (!close)
     $("#statesEditor").dialog({ position: { my: "right top", at: "right-10 top+10", of: "svg", collision: "fit" } });
 
-  restoreDefaultEvents();
+  applyDefaultViewboxEvents();
   clearMainTip();
-  const selected = $body.querySelector("div.selected");
+  const selected = ensureEl("statesBodySection").querySelector("div.selected");
   if (selected) selected.classList.remove("selected");
 }
 
 function saveStatesManualSnapshot(): void {
-  const temp = statesBody.select("#temp").node() as HTMLElement | null;
+  const temp = select("#statesBody").select("#temp").node() as HTMLElement | null;
   if (!temp) return;
 
   statesManualHistory.push(temp.innerHTML);
@@ -1323,7 +1505,7 @@ function saveStatesManualSnapshot(): void {
 }
 
 function undoStatesManualAssignment(): void {
-  const temp = statesBody.select("#temp").node() as HTMLElement | null;
+  const temp = select("#statesBody").select("#temp").node() as HTMLElement | null;
   if (!temp || !statesManualHistory.length) return;
 
   temp.innerHTML = statesManualHistory.pop()!;
@@ -1338,14 +1520,16 @@ function enterAddStateMode(this: HTMLElement): void {
   this.classList.add("pressed");
   tip("Click on the map to create a new capital or promote an existing burg", true);
   select<SVGElement, unknown>("#viewbox").style("cursor", "crosshair").on("click", addState);
-  $body.querySelectorAll<HTMLElement>("div > input, select, span, svg").forEach(e => {
-    e.style.pointerEvents = "none";
-  });
+  ensureEl("statesBodySection")
+    .querySelectorAll<HTMLElement>("div > input, select, span, svg")
+    .forEach(e => {
+      e.style.pointerEvents = "none";
+    });
 }
 
 function addState(this: SVGElement, event: MouseEvent): void {
   const { cells, states, burgs } = pack as any;
-  const point = pointer(event, this);
+  const point = getPointer(event, this);
   const center = findCell(point[0], point[1])!;
   if (cells.h[center] < 20) {
     tip("You cannot place state into the water. Please click on a land cell", false, "error");
@@ -1444,11 +1628,13 @@ function addState(this: SVGElement, event: MouseEvent): void {
 
 function exitAddStateMode(): void {
   customization = 0;
-  restoreDefaultEvents();
+  applyDefaultViewboxEvents();
   clearMainTip();
-  $body.querySelectorAll<HTMLElement>("div > input, select, span, svg").forEach(e => {
-    e.style.pointerEvents = "all";
-  });
+  ensureEl("statesBodySection")
+    .querySelectorAll<HTMLElement>("div > input, select, span, svg")
+    .forEach(e => {
+      e.style.removeProperty("pointer-events");
+    });
   const statesAdd = ensureEl("statesAdd");
   if (statesAdd.classList.contains("pressed")) statesAdd.classList.remove("pressed");
 }
@@ -1489,17 +1675,18 @@ function openStateMergeDialog(): void {
       el.addEventListener("mouseenter", highlightStateOnMergeHover);
       el.addEventListener("mouseleave", stateHighlightOff);
     });
+  applyLineHighlighting("mergeStatesForm", ({ cellId }) => pack.cells.state[cellId]);
 
   function highlightStateOnMergeHover(event: any) {
     if (!layerIsOn("toggleStates")) return;
     const state = +event.currentTarget.dataset.id;
     if (!state) return;
-    const d = regions.select(`#state${state}`).attr("d");
+    const d = select("#regions").select(`#state${state}`).attr("d");
     if (!d) return;
 
     stateHighlightOff();
 
-    const path = debug
+    const path = select("#debug")
       .append("path")
       .attr("class", "highlight")
       .attr("d", d)
@@ -1571,14 +1758,14 @@ function openStateMergeDialog(): void {
       const state = pack.states[stateId];
       state.removed = true;
 
-      statesBody.select(`#state${stateId}`).remove();
-      statesBody.select(`#state-gap${stateId}`).remove();
-      statesHalo.select(`#state-border${stateId}`).remove();
-      labels.select(`#stateLabel${stateId}`).remove();
-      defs.select(`#textPath_stateLabel${stateId}`).remove();
+      select("#statesBody").select(`#state${stateId}`).remove();
+      select("#statesBody").select(`#state-gap${stateId}`).remove();
+      select("#statesHalo").select(`#state-border${stateId}`).remove();
+      select("#labels").select(`#stateLabel${stateId}`).remove();
+      select("#deftemp").select(`#textPath_stateLabel${stateId}`).remove();
 
       ensureEl(`stateCOA${stateId}`).remove();
-      emblems.select(`#stateEmblems > use[data-i='${stateId}']`).remove();
+      select("#emblems").select(`#stateEmblems > use[data-i='${stateId}']`).remove();
 
       // add merged state regiments to the ruling state
       (state.military || []).forEach((regiment: any) => {
@@ -1624,7 +1811,7 @@ function openStateMergeDialog(): void {
     });
 
     unfog();
-    debug.selectAll(".highlight").remove();
+    select("#debug").selectAll(".highlight").remove();
 
     States.getPoles();
     layerIsOn("toggleStates") ? drawStates() : toggleStates();
@@ -1639,7 +1826,7 @@ function openStateMergeDialog(): void {
 function downloadStatesCsv(): void {
   const unit = getAreaUnit("2");
   const headers = `Id,State,Full Name,Form,Color,Capital,Culture,Type,Expansionism,Cells,Burgs,Area ${unit},Total Population,Rural Population,Urban Population`;
-  const lines = Array.from($body.querySelectorAll<HTMLElement>(":scope > div"));
+  const lines = Array.from(ensureEl("statesBodySection").querySelectorAll<HTMLElement>(":scope > div"));
   const data = lines.map($line => {
     const { id, name, form, color, capital, culture, type, expansionism, cells, burgs, area, population } =
       $line.dataset;
@@ -1670,13 +1857,6 @@ function downloadStatesCsv(): void {
   downloadFile(csvData, name);
 }
 
-function closeStatesEditor(): void {
-  if (customization === 2) exitStatesManualAssignment(true);
-  if (customization === 3) exitAddStateMode();
-  debug.selectAll(".highlight").remove();
-  $body.innerHTML = "";
-}
-
 function updateLockStatus(stateId: number, classList: DOMTokenList): void {
   const s = pack.states[stateId];
   s.lock = !s.lock;
@@ -1684,3 +1864,5 @@ function updateLockStatus(stateId: number, classList: DOMTokenList): void {
   classList.toggle("icon-lock-open");
   classList.toggle("icon-lock");
 }
+
+export const StatesEditor = { open };

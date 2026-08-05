@@ -1,4 +1,4 @@
-import { curveCatmullRom, line } from "d3";
+import { curveCatmullRom, line, select } from "d3";
 import Delaunator from "delaunator";
 import { distanceSquared, findClosestCell, findPath, getAdjective, isLand, ra, rn, round, rw } from "../utils";
 import { meander } from "../utils/pathUtils";
@@ -169,11 +169,14 @@ const suffixes: Record<string, Record<string, number>> = {
 
 export interface Route {
   i: number;
-  group: "roads" | "trails" | "searoutes";
+  group: string;
   feature: number;
   points: number[][];
   cells?: number[];
   merged?: boolean;
+  name?: string;
+  length?: number;
+  lock?: boolean;
 }
 
 type RiverEdge = { riverId: number; fromIndex: number };
@@ -191,6 +194,11 @@ class RoutesModule {
   private riverEdges: Map<number, Map<number, RiverEdge>> = new Map();
   private riversById: Map<number, River> = new Map();
   private riverGeometryCache: Map<number, { points: Point[]; anchorIndices: number[] }> = new Map();
+
+  regenerate(): void {
+    const lockedRoutes = pack.routes.filter(route => route.lock).map((route, index) => ({ ...route, i: index }));
+    this.generate(lockedRoutes);
+  }
 
   generate(lockedRoutes: Route[] = []) {
     this.connections = new Map();
@@ -273,7 +281,7 @@ class RoutesModule {
   getLandPathCost(current: number, next: number) {
     if (pack.cells.h[next] < 20) return Infinity; // ignore water cells
 
-    const habitability = biomesData.habitability[pack.cells.biome[next]];
+    const habitability = pack.biomes[pack.cells.biome[next]].habitability;
     if (!habitability) return Infinity; // inhabitable cells are not passable (e.g. glacier)
 
     const distanceCost = distanceSquared(pack.cells.p[current], pack.cells.p[next]);
@@ -800,21 +808,22 @@ class RoutesModule {
 
       for (const [to, routeId] of Object.entries(routes[from])) {
         if (routeId === route.i) {
-          delete routes[from][parseInt(to, 10)];
-          delete routes[parseInt(to, 10)][from];
+          const toCell = parseInt(to, 10);
+          delete routes[from][toCell];
+          if (routes[toCell]) delete routes[toCell][from];
         }
       }
     }
 
     pack.routes = pack.routes.filter(r => r.i !== route.i);
-    viewbox.select(`#route${route.i}`).remove();
+    select("#viewbox").select(`#route${route.i}`).remove();
   }
 
   getConnectivityRate(cellId: number): number {
     const connections = pack.cells.routes[cellId];
     if (!connections) return 0;
 
-    const connectivityRateMap = {
+    const connectivityRateMap: Record<string, number> = {
       roads: 0.2,
       trails: 0.1,
       searoutes: 0.2,
@@ -843,8 +852,8 @@ class RoutesModule {
       return null;
     }
 
-    const model = rw(models[group]);
-    const suffix = rw(suffixes[group]);
+    const model = rw(models[group] || models.roads);
+    const suffix = rw(suffixes[group] || suffixes.roads);
 
     const burgName = getBurgName();
     if (model === "burg_suffix" && burgName) return `${burgName} ${suffix}`;
@@ -870,7 +879,7 @@ class RoutesModule {
   }
 
   getLength(routeId: number): number {
-    const path = routes.select(`#route${routeId}`).node() as SVGPathElement;
+    const path = select("#routes").select(`#route${routeId}`).node() as SVGPathElement;
     return path.getTotalLength();
   }
 

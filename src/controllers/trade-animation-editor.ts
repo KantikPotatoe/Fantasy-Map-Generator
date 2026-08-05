@@ -1,4 +1,5 @@
-import { ensureEl } from "../utils";
+import { closeDialogs } from "@/components/dialog/dialog-helpers";
+import { destroyDialogIfExists, ensureEl } from "../utils";
 
 const DEFAULTS = TradeAnimation.getDefaultOptions();
 const INPUTS = [
@@ -68,8 +69,23 @@ const INPUTS = [
   }
 ];
 
-export function open(): void {
+function open(): void {
+  if (customization) return;
   closeDialogs("#tradeAnimationEditor, .stable");
+  renderDialog();
+
+  $("#tradeAnimationEditor").dialog({
+    title: "Trade Animation Editor",
+    resizable: false,
+    position: { my: "right top", at: "right-10 top+10", of: "svg" },
+    close: () => {
+      destroyDialogIfExists("tradeAnimationEditor");
+    }
+  });
+}
+
+function renderDialog(): void {
+  destroyDialogIfExists("tradeAnimationEditor");
   document.body.insertAdjacentHTML("beforeend", buildDialogHTML());
 
   for (const def of INPUTS) {
@@ -97,15 +113,6 @@ export function open(): void {
       TradeAnimation.restart();
     });
   }
-
-  $("#tradeAnimationEditor").dialog({
-    title: "Trade Animation Editor",
-    resizable: false,
-    position: { my: "right top", at: "right-10 top+10", of: "svg" },
-    close: () => {
-      $("#tradeAnimationEditor").dialog("destroy").remove();
-    }
-  });
 }
 
 function buildDialogHTML(): string {
@@ -127,7 +134,7 @@ function buildDialogHTML(): string {
   }).join("");
 
   return /* html */ `
-    <div id="tradeAnimationEditor" style="display:none">
+    <div id="tradeAnimationEditor" class="dialog" style="display:none">
       <style>
         #tradeAnimationEditor slider-input { width: 100%; }
         #tradeAnimationEditor slider-input input[type=range] { flex: 1; min-width: 0; }
@@ -138,10 +145,4 @@ function buildDialogHTML(): string {
     </div>`;
 }
 
-declare global {
-  interface Window {
-    TradeAnimationEditor: { open: () => void };
-  }
-}
-
-window.TradeAnimationEditor = { open };
+export const TradeAnimationEditor = { open };

@@ -19,6 +19,11 @@ export interface Province {
   color: string;
   coa: any;
   pole?: [number, number];
+  // statistics computed by the provinces editor
+  area?: number;
+  rural?: number;
+  urban?: number;
+  burgs?: number[];
 }
 
 class ProvinceModule {
@@ -61,6 +66,11 @@ class ProvinceModule {
       Area: 1
     }
   };
+
+  regenerate(regenerateNames = true): void {
+    this.generate(true, regenerateNames);
+    this.getPoles();
+  }
 
   generate(regenerate = false, regenerateLockedStates = false) {
     TIME && console.time("generateProvinces");

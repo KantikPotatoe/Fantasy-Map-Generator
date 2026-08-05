@@ -11,6 +11,7 @@ export interface Zone {
   type: string;
   cells: number[];
   color: string;
+  hidden?: boolean;
 }
 
 type ZoneGenerator = (usedCells: Uint8Array) => void;
@@ -37,6 +38,10 @@ class ZonesModule {
       flood: { quantity: 1, generate: u => this.addFlood(u) },
       tsunami: { quantity: 1, generate: u => this.addTsunami(u) }
     };
+  }
+
+  regenerate(globalModifier = 1): void {
+    this.generate(globalModifier);
   }
 
   generate(globalModifier = 1) {

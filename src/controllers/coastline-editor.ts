@@ -1,4 +1,6 @@
 import Alea from "alea";
+import { closeDialogs } from "@/components/dialog/dialog-helpers";
+import { drawFeatures } from "@/renderers/draw-features";
 import {
   buildCoastlinePath,
   type CoastlineSettings,
@@ -7,7 +9,7 @@ import {
   makeRoughnessProfile,
   PROFILE_SIZE
 } from "../renderers/coastline-fractal";
-import { ensureEl } from "../utils";
+import { destroyDialogIfExists, ensureEl } from "../utils";
 
 interface SliderDef {
   id: string;
@@ -142,10 +144,26 @@ const COAST_PRESETS: Record<string, Omit<CoastlineSettings, "enabled">> = {
 
 const PREVIEW_SEED = "preview_coastline";
 
-export function open(): void {
-  if (!document.getElementById("coastlineSettingsDialog")) {
-    document.body.insertAdjacentHTML("beforeend", buildDialogHTML());
-  }
+function open(): void {
+  if (customization) return;
+  closeDialogs("#culturesEditor, .stable");
+  renderDialog();
+  updatePreviews();
+
+  $("#coastlineSettingsDialog").dialog({
+    title: "Coastline Settings Editor",
+    resizable: false,
+    width: "auto",
+    position: { my: "right top", at: "right-10 top+10", of: "svg" },
+    close: () => {
+      destroyDialogIfExists("coastlineSettingsDialog");
+    }
+  });
+}
+
+function renderDialog(): void {
+  destroyDialogIfExists("coastlineSettingsDialog");
+  document.body.insertAdjacentHTML("beforeend", buildDialogHTML());
 
   for (const { id, key } of SLIDER_DEFS) {
     const slider = ensureEl<HTMLInputElement>(id);
@@ -210,16 +228,6 @@ export function open(): void {
       drawFeatures();
     });
   }
-
-  updatePreviews();
-  closeDialogs("#culturesEditor, .stable");
-
-  $("#coastlineSettingsDialog").dialog({
-    title: "Coastline Settings Editor",
-    resizable: false,
-    width: "auto",
-    position: { my: "right top", at: "right-10 top+10", of: "svg" }
-  });
 }
 
 function buildDialogHTML(): string {
@@ -476,10 +484,4 @@ function drawShapePreview(canvas: HTMLCanvasElement): void {
   }
 }
 
-declare global {
-  interface Window {
-    CoastlineEditor: { open: () => void };
-  }
-}
-
-window.CoastlineEditor = { open };
+export const CoastlineEditor = { open };

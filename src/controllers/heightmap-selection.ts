@@ -1,3 +1,8 @@
+import { closeDialogs, confirmationDialog } from "@/components/dialog/dialog-helpers";
+import { heightmapTemplates } from "@/data/heightmap-templates";
+import { precreatedHeightmaps } from "@/data/precreated-heightmaps";
+import { applyOption } from "@/utils";
+import { lock } from "@/utils/preferences";
 import { drawHeights, ensureEl, generateGrid, generateSeed, shouldRegenerateGrid } from "../utils";
 
 const initialSeed = generateSeed();
@@ -7,7 +12,7 @@ appendStyleSheet();
 insertHtml();
 addListeners();
 
-export function open(): void {
+function open(): void {
   closeDialogs(".stable");
 
   const $templateInput = ensureEl<HTMLInputElement>("templateInput");
@@ -321,7 +326,7 @@ function confirmHeightmapEdit(el: HTMLElement): void {
     title: el.dataset.tip ?? "",
     message: "Opening the tool will erase the current map. Are you sure you want to proceed?",
     confirm: "Continue",
-    onConfirm: () => editHeightmap({ mode: "erase", tool })
+    onConfirm: () => window.Controllers.HeightmapEditor.open({ mode: "erase", tool })
   });
 }
 
@@ -337,3 +342,5 @@ function getHeightmapPreview(heights: Uint8Array | null): string {
   });
   return dataUrl;
 }
+
+export const HeightmapSelection = { open };

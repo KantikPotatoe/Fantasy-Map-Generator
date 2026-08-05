@@ -1,25 +1,26 @@
 import { color, curveBasisClosed, line, select } from "d3";
+import { isCtrlClick } from "@/utils";
 import { rn } from "../utils";
 import { getIsolines } from "../utils/pathUtils";
 
 export function toggleMarketsLayer(event?: MouseEvent) {
   if (!layerIsOn("toggleMarketsLayer")) {
     turnButtonOn("toggleMarketsLayer");
-    drawMarketsLayer();
+    drawMarkets();
     if (event && isCtrlClick(event)) editStyle("markets");
   } else {
     if (event && isCtrlClick(event)) return editStyle("markets");
-    markets.html("");
+    select("#markets").html("");
     turnButtonOff("toggleMarketsLayer");
   }
 }
 
-export function drawMarketsLayer() {
-  TIME && console.time("drawMarketsLayer");
-  markets.html(buildMarketsContent());
+export function drawMarkets() {
+  TIME && console.time("drawMarkets");
+  select("#markets").html(buildMarketsContent());
   highlightMarketsOnHover();
-  markets.style("display", null);
-  TIME && console.timeEnd("drawMarketsLayer");
+  select("#markets").style("display", null);
+  TIME && console.timeEnd("drawMarkets");
 }
 
 const MARKET_RADIUS = 3;
@@ -32,9 +33,9 @@ function buildMarketsContent(): string {
   const isolines = getIsolines(pack, getType, { polygons: true });
 
   // marker circle size, emoji size and emoji icon are independently user-configurable
-  const baseRadius = +markets.attr("data-size") || MARKET_RADIUS;
-  const baseFont = +markets.attr("font-size") || MARKET_FONT;
-  const icon = markets.attr("data-icon") || MARKET_ICON;
+  const baseRadius = +select("#markets").attr("data-size") || MARKET_RADIUS;
+  const baseFont = +select("#markets").attr("font-size") || MARKET_FONT;
+  const icon = select("#markets").attr("data-icon") || MARKET_ICON;
 
   return pack.markets
     .map(market => {
@@ -107,13 +108,9 @@ export function highlightMarketOff(marketId: number | string): void {
 declare global {
   interface Window {
     toggleMarketsLayer: typeof toggleMarketsLayer;
-    drawMarketsLayer: typeof drawMarketsLayer;
-    highlightMarketOn: typeof highlightMarketOn;
-    highlightMarketOff: typeof highlightMarketOff;
+    drawMarketsLayer: typeof drawMarkets;
   }
 }
 
 window.toggleMarketsLayer = toggleMarketsLayer;
-window.drawMarketsLayer = drawMarketsLayer;
-window.highlightMarketOn = highlightMarketOn;
-window.highlightMarketOff = highlightMarketOff;
+window.drawMarketsLayer = drawMarkets;

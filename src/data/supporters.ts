@@ -631,4 +631,16 @@ Patrick McEntee
 y John
 Sean O'Daniels
 ShadowMole
-FlightlessDutchman`;
+FlightlessDutchman
+Gawain Yeo
+Tom Hollingworth
+Scott Gunn
+Gabe Hurd
+Benjamin Sardinsky
+Task_Failer`;
+
+window.Supporters = supporters;
+
+declare global {
+  var Supporters: typeof supporters;
+}

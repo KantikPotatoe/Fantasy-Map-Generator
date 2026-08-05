@@ -1,5 +1,6 @@
 import Alea from "alea";
 import { quadtree } from "d3-quadtree";
+import { rn } from "@/utils";
 import { minmax } from "../utils";
 import { getColors, getRandomColor } from "../utils/colorUtils";
 import type { Burg } from "./burgs-generator";
@@ -34,6 +35,10 @@ export type Deal = {
 
 export class MarketsModule {
   private marketById: Market[] = [];
+
+  regenerate(): Market[] {
+    return this.generate(true);
+  }
 
   generate(regenerate: boolean = false): Market[] {
     TIME && console.time("generateMarkets");
@@ -256,7 +261,7 @@ export class MarketsModule {
     if (!burg || burg.removed) return null;
 
     if (pack.markets.some(m => m.centerBurgId === burgId)) {
-      tip("This burg is already a market center", false, "error");
+      window.tip("This burg is already a market center", false, "error");
       return null;
     }
 
@@ -270,6 +275,27 @@ export class MarketsModule {
     pack.cells.market[burg.cell] = marketId;
     burg.market = marketId;
     burg.plaza = 1;
+
+    return market;
+  }
+
+  // Move the market center to another burg. Keeps territories, goods, production and deals intact.
+  relocateMarket(marketId: number, newBurgId: number): Market | null {
+    const market = this.get(marketId);
+    if (!market) return null;
+
+    const newCenter = pack.burgs[newBurgId];
+    if (!newCenter || newCenter.removed) return null;
+    if (market.centerBurgId === newBurgId) return null;
+    if (pack.markets.some(m => m.centerBurgId === newBurgId)) return null;
+
+    const oldCenter = pack.burgs[market.centerBurgId];
+    if (oldCenter) oldCenter.plaza = 0;
+
+    market.centerBurgId = newBurgId;
+    pack.cells.market[newCenter.cell] = marketId;
+    newCenter.market = marketId;
+    newCenter.plaza = 1;
 
     return market;
   }

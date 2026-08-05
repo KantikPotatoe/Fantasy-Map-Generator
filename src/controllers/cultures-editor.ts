@@ -1,11 +1,26 @@
-import { csvParse, drag, easeSinIn, pointer, select, transition } from "d3";
+import { csvParse, drag, easeSinIn, select, transition } from "d3";
+import { closeDialogs, confirmationDialog } from "@/components/dialog/dialog-helpers";
+import { applyLineHighlighting } from "@/components/dialog/highlighting";
+import { applySorting, applySortingByHeader } from "@/components/dialog/sorting";
+import type { FillBoxElement } from "@/components/fill-box";
+import { clearMainTip, showMainTip, tip } from "@/components/tooltips";
+import { applyDefaultViewboxEvents } from "@/components/viewbox-events";
+import { Controllers } from "@/controllers";
+import { CULTURE_TYPES } from "@/generators/cultures-generator";
+import { drawBurgLabels } from "@/renderers/draw-burg-labels";
+import { clearLegend, drawLegend } from "@/renderers/draw-legend";
+import { moveCircle, removeCircle } from "@/renderers/overlays/brush-circle";
+import { highlightElement } from "@/renderers/overlays/highlight";
+import { downloadFile, getArea, getAreaUnit, getFileName } from "@/utils";
 import {
   abbreviate,
   capitalize,
   debounce,
+  destroyDialogIfExists,
   ensureEl,
   findAllCellsInRadius,
   getPackPolygon,
+  getPointer,
   isLand,
   parseTransform,
   ra,
@@ -13,13 +28,10 @@ import {
   si
 } from "../utils";
 
-const $body = insertEditorHtml();
-addListeners();
 let culturesManualHistory: string[] = [];
 
-const cultureTypes = ["Generic", "River", "Lake", "Naval", "Nomadic", "Hunting", "Highland"];
-
-export function open(): void {
+function open(): void {
+  if (customization) return;
   closeDialogs("#culturesEditor, .stable");
   if (!layerIsOn("toggleCultures")) toggleCultures();
   if (layerIsOn("toggleStates")) toggleStates();
@@ -27,6 +39,7 @@ export function open(): void {
   if (layerIsOn("toggleReligions")) toggleReligions();
   if (layerIsOn("toggleProvinces")) toggleProvinces();
 
+  renderDialog();
   refreshCulturesEditor();
 
   $("#culturesEditor").dialog({
@@ -35,10 +48,10 @@ export function open(): void {
     close: closeCulturesEditor,
     position: { my: "right top", at: "right-10 top+10", of: "svg" }
   });
-  $body.focus();
 }
 
-function insertEditorHtml(): HTMLElement {
+function renderDialog(): void {
+  destroyDialogIfExists("culturesEditor");
   const editorHtml = /* html */ `<div id="culturesEditor" class="dialog stable">
     <div id="culturesHeader" class="header" style="grid-template-columns: 10em 7em 9em 4em 8em 5em 7em 8em">
       <div data-tip="Click to sort by culture name" class="sortable alphabetically" data-sortby="name">Culture&nbsp;</div>
@@ -87,11 +100,8 @@ function insertEditorHtml(): HTMLElement {
   </div>`;
 
   ensureEl("dialogs").insertAdjacentHTML("beforeend", editorHtml);
-  return ensureEl("culturesBody");
-}
-
-function addListeners(): void {
   applySortingByHeader("culturesHeader");
+  applyLineHighlighting("culturesEditor", ({ cellId }) => pack.cells.culture[cellId]);
 
   ensureEl("culturesEditorRefresh").on("click", refreshCulturesEditor);
   ensureEl("culturesEditStyle").on("click", () => editStyle("cults"));
@@ -103,7 +113,7 @@ function addListeners(): void {
   ensureEl("culturesManuallyUndo").on("click", undoCulturesManualAssignment);
   ensureEl("culturesManuallyApply").on("click", applyCultureManualAssignent);
   ensureEl("culturesManuallyCancel").on("click", () => exitCulturesManualAssignment());
-  ensureEl("culturesEditNamesBase").on("click", window.NamesbaseEditor.open);
+  ensureEl("culturesEditNamesBase").on("click", () => Controllers.NamesbaseEditor.open());
   ensureEl("culturesAdd").on("click", enterAddCulturesMode);
   ensureEl("culturesExport").on("click", downloadCulturesCsv);
   ensureEl("culturesImport").on("click", () => ensureEl("culturesCSVToLoad").click());
@@ -237,7 +247,7 @@ function culturesEditorAddLines(): void {
         <span data-tip="Remove culture" class="icon-trash-empty hide"></span>
       </div>`;
   }
-  $body.innerHTML = lines;
+  ensureEl("culturesBody").innerHTML = lines;
 
   // update footer
   ensureEl("culturesFooterCultures").innerHTML = String(pack.cultures.filter(c => c.i && !c.removed).length);
@@ -248,43 +258,69 @@ function culturesEditorAddLines(): void {
   ensureEl("culturesFooterPopulation").dataset.population = String(totalPopulation);
 
   // add listeners
-  $body.querySelectorAll(":scope > div").forEach($line => {
-    $line.on("mouseenter", cultureHighlightOn);
-    $line.on("mouseleave", cultureHighlightOff);
-    $line.on("click", selectCultureOnLineClick);
-  });
-  $body.querySelectorAll("fill-box").forEach($el => void $el.on("click", cultureChangeColor));
-  $body.querySelectorAll("div > input.cultureName").forEach($el => void $el.on("input", cultureChangeName));
-  $body.querySelectorAll("div > span.icon-cw").forEach($el => void $el.on("click", cultureRegenerateName));
-  $body.querySelectorAll("div > input.cultureExpan").forEach($el => void $el.on("change", cultureChangeExpansionism));
-  $body.querySelectorAll("div > select.cultureType").forEach($el => void $el.on("change", cultureChangeType));
-  $body.querySelectorAll("div > select.cultureBase").forEach($el => void $el.on("change", cultureChangeBase));
-  $body
+  ensureEl("culturesBody")
+    .querySelectorAll(":scope > div")
+    .forEach($line => {
+      $line.on("mouseenter", cultureHighlightOn);
+      $line.on("mouseleave", cultureHighlightOff);
+      $line.on("click", selectCultureOnLineClick);
+    });
+  ensureEl("culturesBody")
+    .querySelectorAll("fill-box")
+    .forEach($el => void $el.on("click", cultureChangeColor));
+  ensureEl("culturesBody")
+    .querySelectorAll("div > input.cultureName")
+    .forEach($el => void $el.on("input", cultureChangeName));
+  ensureEl("culturesBody")
+    .querySelectorAll("div > span.icon-cw")
+    .forEach($el => void $el.on("click", cultureRegenerateName));
+  ensureEl("culturesBody")
+    .querySelectorAll("div > input.cultureExpan")
+    .forEach($el => void $el.on("change", cultureChangeExpansionism));
+  ensureEl("culturesBody")
+    .querySelectorAll("div > select.cultureType")
+    .forEach($el => void $el.on("change", cultureChangeType));
+  ensureEl("culturesBody")
+    .querySelectorAll("div > select.cultureBase")
+    .forEach($el => void $el.on("change", cultureChangeBase));
+  ensureEl("culturesBody")
     .querySelectorAll("div > select.cultureEmblems")
     .forEach($el => void $el.on("change", cultureChangeEmblemsShape));
-  $body.querySelectorAll("div > div.culturePopulation").forEach($el => void $el.on("click", changePopulation));
-  $body.querySelectorAll("div > span.icon-arrows-cw").forEach($el => void $el.on("click", cultureRegenerateBurgs));
-  $body.querySelectorAll("div > span.icon-target").forEach($el => void $el.on("click", cultureHighlightElement));
-  $body.querySelectorAll("div > span.icon-trash-empty").forEach($el => void $el.on("click", cultureRemovePrompt));
-  $body.querySelectorAll("div > span.icon-lock").forEach($el => void $el.on("click", updateLockStatus));
-  $body.querySelectorAll("div > span.icon-lock-open").forEach($el => void $el.on("click", updateLockStatus));
+  ensureEl("culturesBody")
+    .querySelectorAll("div > div.culturePopulation")
+    .forEach($el => void $el.on("click", changePopulation));
+  ensureEl("culturesBody")
+    .querySelectorAll("div > span.icon-arrows-cw")
+    .forEach($el => void $el.on("click", cultureRegenerateBurgs));
+  ensureEl("culturesBody")
+    .querySelectorAll("div > span.icon-target")
+    .forEach($el => void $el.on("click", cultureHighlightElement));
+  ensureEl("culturesBody")
+    .querySelectorAll("div > span.icon-trash-empty")
+    .forEach($el => void $el.on("click", cultureRemovePrompt));
+  ensureEl("culturesBody")
+    .querySelectorAll("div > span.icon-lock")
+    .forEach($el => void $el.on("click", updateLockStatus));
+  ensureEl("culturesBody")
+    .querySelectorAll("div > span.icon-lock-open")
+    .forEach($el => void $el.on("click", updateLockStatus));
 
   const $culturesHeader = ensureEl("culturesHeader");
   ($culturesHeader.querySelector("div[data-sortby='emblems']") as HTMLElement).style.display = selectShape
     ? "inline-block"
     : "none";
 
-  if ($body.dataset.type === "percentage") {
-    $body.dataset.type = "absolute";
+  if (ensureEl("culturesBody").dataset.type === "percentage") {
+    ensureEl("culturesBody").dataset.type = "absolute";
     togglePercentageMode();
   }
   applySorting($culturesHeader);
-  $("#culturesEditor").dialog({ width: fitContent() });
+  $("#culturesEditor").dialog({ width: "fit-content" });
 }
 
 function getTypeOptions(type: string): string {
   let options = "";
-  cultureTypes.forEach(t => {
+  CULTURE_TYPES.forEach(t => {
     options += `<option ${type === t ? "selected" : ""} value="${t}">${t}</option>`;
   });
   return options;
@@ -292,10 +328,10 @@ function getTypeOptions(type: string): string {
 
 function getBaseOptions(base: number): string {
   let options = "";
-  nameBases.forEach((n, i) => {
+  Names.nameBases.forEach((n, i) => {
     options += `<option ${base === i ? "selected" : ""} value="${i}">${n.name}</option>`;
   });
-  if (!nameBases[base]) options += `<option selected value="${base}">removed</option>`; // in case namesbase was removed
+  if (!Names.nameBases[base]) options += `<option selected value="${base}">removed</option>`; // in case namesbase was removed
   return options;
 }
 
@@ -316,30 +352,40 @@ const cultureHighlightOn = debounce((event: any) => {
   if (customization) return;
 
   const animate = transition().duration(2000).ease(easeSinIn);
-  cults.select(`#culture${cultureId}`).raise().transition(animate).attr("stroke-width", 2.5).attr("stroke", "#d0240f");
-  debug.select(`#cultureCenter${cultureId}`).raise().transition(animate).attr("r", 3).attr("stroke", "#d0240f");
+  select("#cults")
+    .select(`#culture${cultureId}`)
+    .raise()
+    .transition(animate)
+    .attr("stroke-width", 2.5)
+    .attr("stroke", "#d0240f");
+  select("#debug")
+    .select(`#cultureCenter${cultureId}`)
+    .raise()
+    .transition(animate)
+    .attr("r", 3)
+    .attr("stroke", "#d0240f");
 }, 200);
 
 function cultureHighlightOff(event: any): void {
   const cultureId = Number(event.id || event.target.dataset.id);
 
   if (!layerIsOn("toggleCultures")) return;
-  cults.select(`#culture${cultureId}`).transition().attr("stroke-width", null).attr("stroke", null);
-  debug.select(`#cultureCenter${cultureId}`).transition().attr("r", 2).attr("stroke", null);
+  select("#cults").select(`#culture${cultureId}`).transition().attr("stroke-width", null).attr("stroke", null);
+  select("#debug").select(`#cultureCenter${cultureId}`).transition().attr("r", 2).attr("stroke", null);
 }
 
-function cultureChangeColor(this: HTMLElement): void {
+function cultureChangeColor(this: FillBoxElement): void {
   const currentFill = this.getAttribute("fill") || "#ffffff";
   const cultureId = +(this.parentNode as HTMLElement).dataset.id!;
 
   const callback = (newFill: string) => {
-    (this as any).fill = newFill;
+    this.fill = newFill;
     pack.cultures[cultureId].color = newFill;
-    cults.select(`#culture${cultureId}`).attr("fill", newFill);
-    debug.select(`#cultureCenter${cultureId}`).attr("fill", newFill);
+    select("#cults").select(`#culture${cultureId}`).attr("fill", newFill);
+    select("#debug").select(`#cultureCenter${cultureId}`).attr("fill", newFill);
   };
 
-  openPicker(currentFill, callback);
+  void Controllers.ColorPicker.open(currentFill, callback);
 }
 
 function cultureChangeName(this: HTMLInputElement): void {
@@ -356,7 +402,7 @@ function cultureChangeName(this: HTMLInputElement): void {
 function cultureRegenerateName(this: HTMLElement): void {
   const cultureId = +(this.parentNode as HTMLElement).dataset.id!;
   const base = pack.cultures[cultureId].base;
-  if (!nameBases[base]) {
+  if (!Names.nameBases[base]) {
     tip("Namesbase is not defined, please select a valid namesbase", false, "error", 5000);
     return;
   }
@@ -463,7 +509,7 @@ function changePopulation(this: HTMLElement): void {
   const update = () => {
     const totalNew = ruralPop.valueAsNumber + urbanPop.valueAsNumber;
     if (Number.isNaN(totalNew)) return;
-    totalPop.innerHTML = l(totalNew);
+    totalPop.innerHTML = format(totalNew);
     totalPopPerc.innerHTML = String(rn((totalNew / total) * 100));
   };
 
@@ -534,7 +580,7 @@ function cultureRegenerateBurgs(this: HTMLElement): void {
 
   const cultureId = +(this.parentNode as HTMLElement).dataset.id!;
   const base = pack.cultures[cultureId].base;
-  if (!nameBases[base]) {
+  if (!Names.nameBases[base]) {
     tip("Namesbase is not defined, please select a valid namesbase", false, "error", 5000);
     return;
   }
@@ -542,14 +588,14 @@ function cultureRegenerateBurgs(this: HTMLElement): void {
   const cultureBurgs = pack.burgs.filter(b => b.culture === cultureId && !b.removed && !b.lock);
   cultureBurgs.forEach(b => {
     b.name = Names.getCulture(cultureId);
-    labels.select(`[data-id='${b.i}']`).text(b.name);
   });
+  if (layerIsOn("toggleLabels")) drawBurgLabels();
   tip(`Names for ${cultureBurgs.length} burgs are regenerated`, false, "success");
 }
 
 function removeCulture(cultureId: number): void {
-  cults.select(`#culture${cultureId}`).remove();
-  debug.select(`#cultureCenter${cultureId}`).remove();
+  select("#cults").select(`#culture${cultureId}`).remove();
+  select("#debug").select(`#cultureCenter${cultureId}`).remove();
 
   const { burgs, states, cells, cultures } = pack as any;
 
@@ -577,7 +623,7 @@ function removeCulture(cultureId: number): void {
 
 function cultureHighlightElement(this: HTMLElement): void {
   const cultureId = +(this.parentNode as HTMLElement).dataset.id!;
-  highlightElement(cults.select(`#culture${cultureId}`).node() as Element, 4);
+  highlightElement(select("#cults").select(`#culture${cultureId}`).node() as Element, 4);
 }
 
 function cultureRemovePrompt(this: HTMLElement): void {
@@ -617,12 +663,12 @@ function drawCultureCenters(): void {
     .attr("cy", (d: any) => pack.cells.p[d.center][1])
     .on("mouseenter", (event: any, d: any) => {
       tip(tooltip, true);
-      $body.querySelector(`div[data-id='${d.i}']`)?.classList.add("selected");
+      ensureEl("culturesBody").querySelector(`div[data-id='${d.i}']`)?.classList.add("selected");
       cultureHighlightOn(event);
     })
     .on("mouseleave", (event: any, d: any) => {
       tip("", true);
-      $body.querySelector(`div[data-id='${d.i}']`)?.classList.remove("selected");
+      ensureEl("culturesBody").querySelector(`div[data-id='${d.i}']`)?.classList.remove("selected");
       cultureHighlightOff(event);
     })
     .call(drag<SVGCircleElement, any>().on("start", cultureCenterDrag));
@@ -649,7 +695,7 @@ function cultureCenterDrag(this: any, event: any): void {
 }
 
 function toggleLegend(): void {
-  if (legend.selectAll("*").size()) {
+  if (select("#legend").selectAll("*").size()) {
     clearLegend();
     return;
   }
@@ -662,27 +708,29 @@ function toggleLegend(): void {
 }
 
 function togglePercentageMode(): void {
-  if ($body.dataset.type === "absolute") {
-    $body.dataset.type = "percentage";
+  if (ensureEl("culturesBody").dataset.type === "absolute") {
+    ensureEl("culturesBody").dataset.type = "percentage";
     const totalCells = +ensureEl("culturesFooterCells").innerText;
     const totalArea = +ensureEl("culturesFooterArea").dataset.area!;
     const totalPopulation = +ensureEl("culturesFooterPopulation").dataset.population!;
 
-    $body.querySelectorAll<HTMLElement>(":scope > div").forEach(el => {
-      const { cells, area, population } = el.dataset;
-      el.querySelector<HTMLElement>(".cultureCells")!.innerText = `${rn((+cells! / totalCells) * 100)}%`;
-      el.querySelector<HTMLElement>(".cultureArea")!.innerText = `${rn((+area! / totalArea) * 100)}%`;
-      el.querySelector<HTMLElement>(".culturePopulation")!.innerText = `${rn((+population! / totalPopulation) * 100)}%`;
-    });
+    ensureEl("culturesBody")
+      .querySelectorAll<HTMLElement>(":scope > div")
+      .forEach(el => {
+        const { cells, area, population } = el.dataset;
+        el.querySelector<HTMLElement>(".cultureCells")!.innerText = `${rn((+cells! / totalCells) * 100)}%`;
+        el.querySelector<HTMLElement>(".cultureArea")!.innerText = `${rn((+area! / totalArea) * 100)}%`;
+        el.querySelector<HTMLElement>(".culturePopulation")!.innerText =
+          `${rn((+population! / totalPopulation) * 100)}%`;
+      });
   } else {
-    $body.dataset.type = "absolute";
+    ensureEl("culturesBody").dataset.type = "absolute";
     culturesEditorAddLines();
   }
 }
 
 async function showHierarchy(): Promise<void> {
   if (customization) return;
-  const HeirarchyTree = await window.lazy.hierarchyTree();
 
   const getDescription = (culture: any) => {
     const { name, type, rural, urban } = culture;
@@ -702,7 +750,7 @@ async function showHierarchy(): Promise<void> {
     if (type === "Hunting") return "pentagon";
   };
 
-  HeirarchyTree.open({
+  Controllers.HierarchyTree.open({
     type: "cultures",
     data: pack.cultures as any,
     onNodeEnter: cultureHighlightOn,
@@ -717,6 +765,7 @@ function recalculateCultures(force?: boolean): void {
     Cultures.expand();
     drawCultures();
     pack.burgs.forEach(b => {
+      if (!b.i || b.removed) return;
       b.culture = pack.cells.culture[b.cell];
     });
     refreshCulturesEditor();
@@ -726,12 +775,12 @@ function recalculateCultures(force?: boolean): void {
 function enterCultureManualAssignent(): void {
   if (!layerIsOn("toggleCultures")) toggleCultures();
   customization = 4;
-  cults.append("g").attr("id", "temp");
+  select("#cults").append("g").attr("id", "temp");
   document.querySelectorAll<HTMLElement>("#culturesBottom > *").forEach(el => {
     el.style.display = "none";
   });
   ensureEl("culturesManuallyButtons").style.display = "inline-block";
-  debug.select("#cultureCenters").style("display", "none");
+  select("#debug").select("#cultureCenters").style("display", "none");
 
   ensureEl("culturesEditor")
     .querySelectorAll(".hide")
@@ -739,9 +788,11 @@ function enterCultureManualAssignent(): void {
       el.classList.add("hidden");
     });
   ensureEl("culturesFooter").style.display = "none";
-  $body.querySelectorAll<HTMLElement>("div > input, select, span, svg").forEach(e => {
-    e.style.pointerEvents = "none";
-  });
+  ensureEl("culturesBody")
+    .querySelectorAll<HTMLElement>("div > input, select, span, svg")
+    .forEach(e => {
+      e.style.pointerEvents = "none";
+    });
   $("#culturesEditor").dialog({ position: { my: "right top", at: "right-10 top+10", of: "svg" } });
 
   tip("Click on culture to select, drag the circle to change culture", true);
@@ -751,27 +802,27 @@ function enterCultureManualAssignent(): void {
     .call(drag<SVGElement, unknown>().on("start", dragCultureBrush))
     .on("touchmove mousemove", moveCultureBrush);
 
-  $body.querySelector("div")?.classList.add("selected");
+  ensureEl("culturesBody").querySelector("div")?.classList.add("selected");
   culturesManualHistory = [];
 }
 
 function selectCultureOnLineClick(this: HTMLElement): void {
   if (customization !== 4) return;
-  const previous = $body.querySelector("div.selected");
+  const previous = ensureEl("culturesBody").querySelector("div.selected");
   if (previous) previous.classList.remove("selected");
   this.classList.add("selected");
 }
 
 function selectCultureOnMapClick(this: any, event: any): void {
-  const point = pointer(event, this);
+  const point = getPointer(event, this);
   const i = findCell(point[0], point[1]);
   if (pack.cells.h[i!] < 20) return;
 
-  const assigned = cults.select("#temp").select(`polygon[data-cell='${i}']`);
+  const assigned = select("#cults").select("#temp").select(`polygon[data-cell='${i}']`);
   const culture = assigned.size() ? +assigned.attr("data-culture") : pack.cells.culture[i!];
 
-  $body.querySelector("div.selected")?.classList.remove("selected");
-  $body.querySelector(`div[data-id='${culture}']`)?.classList.add("selected");
+  ensureEl("culturesBody").querySelector("div.selected")?.classList.remove("selected");
+  ensureEl("culturesBody").querySelector(`div[data-id='${culture}']`)?.classList.add("selected");
 }
 
 function dragCultureBrush(this: any, event: any): void {
@@ -780,7 +831,7 @@ function dragCultureBrush(this: any, event: any): void {
 
   event.on("drag", (dragEvent: any) => {
     if (!dragEvent.dx && !dragEvent.dy) return;
-    const p = pointer(dragEvent, this);
+    const p = getPointer(dragEvent, this);
     moveCircle(p[0], p[1], radius);
 
     const found = radius > 5 ? findAllCellsInRadius(p[0], p[1], radius, pack) : [findCell(p[0], p[1], radius)];
@@ -790,8 +841,8 @@ function dragCultureBrush(this: any, event: any): void {
 }
 
 function changeCultureForSelection(selection: number[]): void {
-  const temp = cults.select("#temp");
-  const selected = $body.querySelector<HTMLElement>("div.selected")!;
+  const temp = select("#cults").select("#temp");
+  const selected = ensureEl("culturesBody").querySelector<HTMLElement>("div.selected")!;
 
   const cultureNew = +selected.dataset.id!;
   const color = pack.cultures[cultureNew].color || "#ffffff";
@@ -816,13 +867,13 @@ function changeCultureForSelection(selection: number[]): void {
 
 function moveCultureBrush(this: any, event: any): void {
   showMainTip();
-  const point = pointer(event, this);
+  const point = getPointer(event, this);
   const radius = +ensureEl<HTMLInputElement>("culturesBrush").value;
   moveCircle(point[0], point[1], radius);
 }
 
 function applyCultureManualAssignent(): void {
-  const changed = cults.select("#temp").selectAll<SVGPolygonElement, unknown>("polygon");
+  const changed = select("#cults").select("#temp").selectAll<SVGPolygonElement, unknown>("polygon");
   changed.each(function () {
     const i = +this.dataset.cell!;
     const c = +this.dataset.culture!;
@@ -840,7 +891,7 @@ function applyCultureManualAssignent(): void {
 function exitCulturesManualAssignment(close?: string): void {
   customization = 0;
   culturesManualHistory = [];
-  cults.select("#temp").remove();
+  select("#cults").select("#temp").remove();
   removeCircle();
   document.querySelectorAll<HTMLElement>("#culturesBottom > *").forEach(el => {
     el.style.display = "inline-block";
@@ -853,20 +904,22 @@ function exitCulturesManualAssignment(close?: string): void {
       el.classList.remove("hidden");
     });
   ensureEl("culturesFooter").style.display = "block";
-  $body.querySelectorAll<HTMLElement>("div > input, select, span, svg").forEach(e => {
-    e.style.pointerEvents = "all";
-  });
+  ensureEl("culturesBody")
+    .querySelectorAll<HTMLElement>("div > input, select, span, svg")
+    .forEach(e => {
+      e.style.removeProperty("pointer-events");
+    });
   if (!close) $("#culturesEditor").dialog({ position: { my: "right top", at: "right-10 top+10", of: "svg" } });
 
-  debug.select("#cultureCenters").style("display", null);
-  restoreDefaultEvents();
+  select("#debug").select("#cultureCenters").style("display", null);
+  applyDefaultViewboxEvents();
   clearMainTip();
-  const selected = $body.querySelector("div.selected");
+  const selected = ensureEl("culturesBody").querySelector("div.selected");
   if (selected) selected.classList.remove("selected");
 }
 
 function saveCulturesManualSnapshot(): void {
-  const temp = cults.select("#temp").node() as HTMLElement | null;
+  const temp = select("#cults").select("#temp").node() as HTMLElement | null;
   if (!temp) return;
 
   culturesManualHistory.push(temp.innerHTML);
@@ -874,7 +927,7 @@ function saveCulturesManualSnapshot(): void {
 }
 
 function undoCulturesManualAssignment(): void {
-  const temp = cults.select("#temp").node() as HTMLElement | null;
+  const temp = select("#cults").select("#temp").node() as HTMLElement | null;
   if (!temp || !culturesManualHistory.length) return;
 
   temp.innerHTML = culturesManualHistory.pop()!;
@@ -890,24 +943,28 @@ function enterAddCulturesMode(this: HTMLElement): void {
   this.classList.add("pressed");
   tip("Click on the map to add a new culture", true);
   select<SVGElement, unknown>("#viewbox").style("cursor", "crosshair").on("click", addCulture);
-  $body.querySelectorAll<HTMLElement>("div > input, select, span, svg").forEach(e => {
-    e.style.pointerEvents = "none";
-  });
+  ensureEl("culturesBody")
+    .querySelectorAll<HTMLElement>("div > input, select, span, svg")
+    .forEach(e => {
+      e.style.pointerEvents = "none";
+    });
 }
 
 function exitAddCultureMode(): void {
   customization = 0;
-  restoreDefaultEvents();
+  applyDefaultViewboxEvents();
   clearMainTip();
-  $body.querySelectorAll<HTMLElement>("div > input, select, span, svg").forEach(e => {
-    e.style.pointerEvents = "all";
-  });
+  ensureEl("culturesBody")
+    .querySelectorAll<HTMLElement>("div > input, select, span, svg")
+    .forEach(e => {
+      e.style.removeProperty("pointer-events");
+    });
   const culturesAdd = ensureEl("culturesAdd");
   if (culturesAdd.classList.contains("pressed")) culturesAdd.classList.remove("pressed");
 }
 
 function addCulture(this: SVGElement, event: MouseEvent): void {
-  const point = pointer(event, this);
+  const point = getPointer(event, this);
   const center = findCell(point[0], point[1])!;
 
   if (pack.cells.h[center] < 20) {
@@ -931,10 +988,10 @@ function addCulture(this: SVGElement, event: MouseEvent): void {
 function downloadCulturesCsv(): void {
   const unit = getAreaUnit("2");
   const headers = `Id,Name,Color,Cells,Expansionism,Type,Area ${unit},Population,Namesbase,Emblems Shape,Origins`;
-  const lines = Array.from($body.querySelectorAll<HTMLElement>(":scope > div"));
+  const lines = Array.from(ensureEl("culturesBody").querySelectorAll<HTMLElement>(":scope > div"));
   const data = lines.map($line => {
     const { id, name, color, cells, expansionism, type, area, population, emblems, base } = $line.dataset;
-    const namesbase = nameBases[+base!].name;
+    const namesbase = Names.nameBases[+base!].name;
     const { origins } = pack.cultures[+id!];
     const originList = (origins ?? [])
       .filter((origin: number | null): origin is number => Boolean(origin))
@@ -949,9 +1006,11 @@ function downloadCulturesCsv(): void {
 }
 
 function closeCulturesEditor(): void {
-  debug.select("#cultureCenters").remove();
+  select("#debug #cultureCenters").remove();
   exitCulturesManualAssignment("close");
   exitAddCultureMode();
+  $("#culturesEditor").dialog("destroy");
+  ensureEl("culturesEditor").remove();
 }
 
 async function uploadCulturesData(this: HTMLInputElement): Promise<void> {
@@ -1008,13 +1067,13 @@ async function uploadCulturesData(this: HTMLInputElement): Promise<void> {
       current.color = culture.color;
       current.expansionism = +culture.expansionism;
 
-      if (cultureTypes.includes(culture.type)) current.type = culture.type;
+      if (CULTURE_TYPES.includes(culture.type)) current.type = culture.type;
       else current.type = "Generic";
     }
 
     culture.origins = current.i ? restoreOrigins(culture.origins || "") : [null];
     current.shield = shapes.includes(culture.emblemsShape) ? culture.emblemsShape : "heater";
-    current.base = nameBases.findIndex(n => n.name === culture.namesbase); // can be -1 if namesbase is not found
+    current.base = Names.nameBases.findIndex(n => n.name === culture.namesbase); // can be -1 if namesbase is not found
 
     function restoreOrigins(originsString: string) {
       const originNames = originsString
@@ -1054,3 +1113,5 @@ function updateLockStatus(this: HTMLElement): void {
   classList.toggle("icon-lock-open");
   classList.toggle("icon-lock");
 }
+
+export const CulturesEditor = { open };

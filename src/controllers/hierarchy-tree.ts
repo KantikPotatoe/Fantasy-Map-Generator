@@ -1,5 +1,8 @@
 import type { D3DragEvent, D3ZoomEvent } from "d3";
 import { drag, mean, select, stratify, tree, zoom } from "d3";
+import { closeDialogs } from "@/components/dialog/dialog-helpers";
+import { tip } from "@/components/tooltips";
+import { capitalize } from "@/utils";
 import { ensureEl, minmax } from "../utils";
 
 type HierarchyElement = {
@@ -50,7 +53,7 @@ let onNodeLeave: (d: any) => void;
 let getDescription: (dataElement: HierarchyElement) => string;
 let getShape: (dataElement: HierarchyElement) => string | undefined;
 
-export function open(props: OpenProps): void {
+function open(props: OpenProps): void {
   closeDialogs("#hierarchyTree, .stable");
 
   dataElements = props.data;
@@ -556,3 +559,5 @@ function dragToReorigin(event: D3DragEvent<SVGGElement, unknown, unknown>, from:
     updateTree();
   });
 }
+
+export const HierarchyTree = { open };

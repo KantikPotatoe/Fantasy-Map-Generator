@@ -1,8 +1,13 @@
-import { type D3DragEvent, drag, easeSinInOut, pointer, select, sum, transition } from "d3";
+import { type D3DragEvent, drag, easeSinInOut, select, sum, transition } from "d3";
+import { closeDialogs, refreshEditors } from "@/components/dialog/dialog-helpers";
+import { clearMainTip, tip } from "@/components/tooltips";
+import { applyDefaultViewboxEvents } from "@/components/viewbox-events";
+import { Controllers } from "@/controllers";
+import { drawRegiment, moveRegiment } from "@/renderers/draw-military";
+import { speak } from "@/utils";
 import type { Regiment } from "../generators/military-generator";
-import { capitalize, ensureEl, last, rn } from "../utils";
+import { capitalize, destroyDialogIfExists, ensureEl, getPointer, last, rn } from "../utils";
 
-let isInitialized = false;
 let selectedRegiment: SVGGElement | null = null;
 
 function editRegiment(selector: string): void {
@@ -19,6 +24,7 @@ function editRegiment(selector: string): void {
   const regiment = getRegiment();
   if (!regiment) return;
 
+  renderDialog();
   updateRegimentData(regiment);
   drawBase();
   drawRotationControl();
@@ -29,24 +35,74 @@ function editRegiment(selector: string): void {
     close: closeEditor,
     position: { my: "left top", at: "left+10 top+10", of: "#map" }
   });
-
-  if (!isInitialized) {
-    ensureEl("regimentNameRestore").addEventListener("click", restoreName);
-    ensureEl("regimentType").addEventListener("click", changeType);
-    ensureEl("regimentName").addEventListener("change", changeName);
-    ensureEl("regimentEmblemChange").addEventListener("click", changeEmblem);
-    ensureEl("regimentAttack").addEventListener("click", toggleAttack);
-    ensureEl("regimentRegenerateLegend").addEventListener("click", regenerateLegend);
-    ensureEl("regimentLegend").addEventListener("click", editLegend);
-    ensureEl("regimentSplit").addEventListener("click", splitRegiment);
-    ensureEl("regimentAdd").addEventListener("click", toggleAdd);
-    ensureEl("regimentAttach").addEventListener("click", toggleAttach);
-    ensureEl("regimentRemove").addEventListener("click", removeRegiment);
-    isInitialized = true;
-  }
 }
 
-// get regiment data element
+function renderDialog(): void {
+  destroyDialogIfExists("regimentEditor");
+  const editorHtml = /* html */ `<div id="regimentEditor" class="dialog">
+    <div id="regimentBody" style="padding-bottom: 0.3em">
+      <div style="padding-bottom: 0.2em">
+        <button id="regimentType" data-tip="Regiment type (land or naval). Click to change"></button>
+        <input
+          id="regimentName"
+          data-tip="Type to rename the regiment"
+          autocorrect="off"
+          spellcheck="false"
+          style="width: 13em"
+        />
+        <span
+          id="regimentNameSpeak"
+          data-tip="Speak the name. You can change voice and language in options"
+          class="speaker"
+          >🔊</span
+        >
+        <i id="regimentNameRestore" data-tip="Click to restore regiment's default name" class="icon-ccw pointer"></i>
+      </div>
+      <div data-tip="Regiment emblem" style="display: flex; align-items: center">
+        <div class="label">Emblem:</div>
+        <div id="regimentEmblem" style="font-size: 1.5em; width: 3.7em"></div>
+        <button id="regimentEmblemChange" style="padding: 0; width: 4.5em">change</button>
+      </div>
+      <div id="regimentComposition" class="table"></div>
+    </div>
+    <div id="regimentBottom">
+      <button id="regimentAttack" data-tip="Attack foreign regiment" class="icon-target"></button>
+      <button id="regimentAdd" data-tip="Create a new regiment or fleet" class="icon-user-plus"></button>
+      <button id="regimentSplit" data-tip="Split regiment into 2 separate ones" class="icon-half"></button>
+      <button
+        id="regimentAttach"
+        data-tip="Attach regiment to another one (include this regiment to another one)"
+        class="icon-attach"
+      ></button>
+      <button id="regimentRegenerateLegend" data-tip="Regenerate legend for this regiment" class="icon-retweet"></button>
+      <button id="regimentLegend" data-tip="Edit free text notes (legend) for this regiment" class="icon-edit"></button>
+      <button
+        id="regimentRemove"
+        data-tip="Remove regiment"
+        data-shortcut="Delete"
+        class="icon-trash fastDelete"
+      ></button>
+    </div>
+  </div>`;
+
+  ensureEl("dialogs").insertAdjacentHTML("beforeend", editorHtml);
+
+  ensureEl("regimentNameRestore").addEventListener("click", restoreName);
+  ensureEl("regimentNameSpeak").addEventListener("click", () =>
+    speak(ensureEl<HTMLInputElement>("regimentName").value)
+  );
+  ensureEl("regimentType").addEventListener("click", changeType);
+  ensureEl("regimentName").addEventListener("change", changeName);
+  ensureEl("regimentEmblemChange").addEventListener("click", changeEmblem);
+  ensureEl("regimentAttack").addEventListener("click", toggleAttack);
+  ensureEl("regimentRegenerateLegend").addEventListener("click", regenerateLegend);
+  ensureEl("regimentLegend").addEventListener("click", editLegend);
+  ensureEl("regimentSplit").addEventListener("click", splitRegiment);
+  ensureEl("regimentAdd").addEventListener("click", toggleAdd);
+  ensureEl("regimentAttach").addEventListener("click", toggleAttach);
+  ensureEl("regimentRemove").addEventListener("click", removeRegiment);
+}
+
 function getRegiment(): Regiment | undefined {
   if (!selectedRegiment) return undefined;
   return pack.states[+selectedRegiment.dataset.state!]?.military?.find(r => r.i === +selectedRegiment!.dataset.id!);
@@ -176,7 +232,7 @@ function changeEmblem(): void {
   const regiment = getRegiment();
   if (!regiment || !selectedRegiment) return;
 
-  selectIcon(regiment.icon ?? "", value => {
+  Controllers.IconSelector.open(regiment.icon ?? "", value => {
     regiment.icon = value;
     const isExternal = value.startsWith("http") || value.startsWith("data:image");
     ensureEl("regimentEmblem").innerHTML = isExternal ? `<img src="${value}" style="width: 1em; height: 1em;">` : value;
@@ -193,8 +249,7 @@ function changeUnit(this: HTMLInputElement): void {
   reg.a = sum(Object.values(reg.u));
   selectedRegiment.querySelector("text")!.innerHTML = String(Military.getTotal(reg));
 
-  refreshMilitaryOverviewIfOpen();
-  refreshRegimentsOverviewIfOpen();
+  refreshEditors();
 }
 
 function splitRegiment(): void {
@@ -258,7 +313,7 @@ function splitRegiment(): void {
   Military.generateNote(newReg, pack.states[state]); // add legend
   drawRegiment(newReg, state); // draw new reg below
 
-  refreshRegimentsOverviewIfOpen();
+  refreshEditors();
 }
 
 function toggleAdd(): void {
@@ -269,15 +324,13 @@ function toggleAdd(): void {
     tip("Click on map to create new regiment or fleet", true);
   } else {
     clearMainTip();
-    // `clicked` is unported classic code that reads the legacy `d3.event` global, so this one
-    // rebind must go through the classic v5 `viewbox` selection, not a fresh v7 one
-    viewbox.on("click", clicked).style("cursor", "default");
+    applyDefaultViewboxEvents();
   }
 }
 
 function addRegimentOnClick(this: SVGGElement, event: MouseEvent): void {
   if (!selectedRegiment) return;
-  const point = pointer(event, this);
+  const point = getPointer(event, this);
   const cell = findCell(point[0], point[1]);
   if (cell === undefined) return;
   const [x, y] = pack.cells.p[cell];
@@ -307,7 +360,7 @@ function addRegimentOnClick(this: SVGGElement, event: MouseEvent): void {
   Military.generateNote(reg, pack.states[state]); // add legend
   drawRegiment(reg, state);
 
-  refreshRegimentsOverviewIfOpen();
+  refreshEditors();
   toggleAdd();
 }
 
@@ -321,9 +374,7 @@ function toggleAttack(): void {
   } else {
     clearMainTip();
     select<SVGGElement, unknown>("#armies").selectAll(":scope > g").classed("draggable", true);
-    // `clicked` is unported classic code that reads the legacy `d3.event` global, so this one
-    // rebind must go through the classic v5 `viewbox` selection, not a fresh v7 one
-    viewbox.on("click", clicked).style("cursor", "default");
+    applyDefaultViewboxEvents();
   }
 }
 
@@ -379,10 +430,7 @@ async function attackRegimentOnClick(this: SVGGElement, event: MouseEvent): Prom
     .transition(attackTransition)
     .attr("font-size", 1000)
     .attr("opacity", 0.2)
-    .on("end", async () => {
-      const { Battle } = await window.lazy.battleScreen();
-      Battle.open(attacker, defender);
-    })
+    .on("end", () => Controllers.BattleScreen.open(attacker, defender))
     .remove();
 
   clearMainTip();
@@ -399,9 +447,7 @@ function toggleAttach(): void {
   } else {
     clearMainTip();
     select<SVGGElement, unknown>("#armies").selectAll(":scope > g").classed("draggable", true);
-    // `clicked` is unported classic code that reads the legacy `d3.event` global, so this one
-    // rebind must go through the classic v5 `viewbox` selection, not a fresh v7 one
-    viewbox.on("click", clicked).style("cursor", "default");
+    applyDefaultViewboxEvents();
   }
 }
 
@@ -441,9 +487,9 @@ function attachRegimentOnClick(this: SVGGElement, event: MouseEvent): void {
   if (index !== -1) notes.splice(index, 1);
   selectedRegiment.remove();
 
-  refreshRegimentsOverviewIfOpen();
+  refreshEditors();
   $("#regimentEditor").dialog("close");
-  editRegiment(`#${regSelected.id}`);
+  Controllers.RegimentEditor.open(`#${regSelected.id}`);
 }
 
 function regenerateLegend(): void {
@@ -459,7 +505,7 @@ function regenerateLegend(): void {
 function editLegend(): void {
   const reg = getRegiment();
   if (!reg || !selectedRegiment) return;
-  editNotes(selectedRegiment.id, reg.name);
+  void Controllers.NotesEditor.open(selectedRegiment.id, reg.name);
 }
 
 function removeRegiment(): void {
@@ -481,8 +527,7 @@ function removeRegiment(): void {
         if (index !== -1) notes.splice(index, 1);
         selectedRegiment.remove();
 
-        refreshMilitaryOverviewIfOpen();
-        refreshRegimentsOverviewIfOpen();
+        refreshEditors();
         $("#regimentEditor").dialog("close");
       },
       Cancel: function () {
@@ -566,20 +611,10 @@ function closeEditor(): void {
   ensureEl("regimentAdd").classList.remove("pressed");
   ensureEl("regimentAttack").classList.remove("pressed");
   ensureEl("regimentAttach").classList.remove("pressed");
-  restoreDefaultEvents();
+  applyDefaultViewboxEvents();
   selectedRegiment = null;
-}
-
-async function refreshMilitaryOverviewIfOpen(): Promise<void> {
-  if (!ensureEl("militaryOverview").offsetParent) return;
-  const { MilitaryOverview } = await window.lazy.militaryOverview();
-  MilitaryOverview.refresh();
-}
-
-async function refreshRegimentsOverviewIfOpen(): Promise<void> {
-  if (!ensureEl("regimentsOverview").offsetParent) return;
-  const { RegimentsOverview } = await window.lazy.regimentsOverview();
-  RegimentsOverview.refresh();
+  $("#regimentEditor").dialog("destroy");
+  ensureEl("regimentEditor").remove();
 }
 
 export const RegimentEditor = { open: editRegiment };
